@@ -74,6 +74,110 @@ fn open_external(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// curl 可执行文件路径（Windows 10+ 自带 System32\curl.exe；macOS 用系统 curl）
+fn curl_exe() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let p = PathBuf::from(root).join("System32").join("curl.exe");
+        if p.exists() {
+            return p;
+        }
+        PathBuf::from("curl.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from("/usr/bin/curl")
+    }
+}
+
+/// 拉取更新信息（version.json 文本）。走系统 curl，避免 webview 的跨域限制。
+#[tauri::command]
+fn fetch_url_text(url: String) -> Result<String, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("只支持 http/https 链接".into());
+    }
+    let mut cmd = Command::new(curl_exe());
+    cmd.args(["-sSL", "-m", "20", "--connect-timeout", "8", &url]);
+    #[cfg(target_os = "windows")]
+    hide_console(&mut cmd);
+    cmd.stdin(Stdio::null());
+    let out = cmd.output().map_err(|e| format!("请求失败: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "请求失败（{}）：{}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8(out.stdout).map_err(|_| "返回内容不是有效文本".to_string())
+}
+
+/// 下载新版本安装包到临时目录并启动安装程序，返回安装包完整路径
+#[tauri::command]
+fn download_and_install(url: String, version: String) -> Result<String, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("只支持 http/https 链接".into());
+    }
+    let ver: String = version
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if ver.is_empty() {
+        return Err("版本号无效".into());
+    }
+    #[cfg(target_os = "macos")]
+    let file_name = format!("shangkeya_{ver}.dmg");
+    #[cfg(not(target_os = "macos"))]
+    let file_name = format!("shangkeya_{ver}_setup.exe");
+    let dest = std::env::temp_dir().join(file_name);
+    let _ = std::fs::remove_file(&dest);
+    let mut cmd = Command::new(curl_exe());
+    cmd.args([
+        "-sSL",
+        "-m",
+        "600",
+        "--connect-timeout",
+        "10",
+        "-o",
+        &dest.to_string_lossy(),
+        &url,
+    ]);
+    #[cfg(target_os = "windows")]
+    hide_console(&mut cmd);
+    cmd.stdin(Stdio::null());
+    let out = cmd.output().map_err(|e| format!("下载失败: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!(
+            "下载失败（{}）：{}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    if size < 1024 * 64 {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!("安装包不完整（{size} 字节）"));
+    }
+    // 启动安装程序：Windows 用 start（与安装包同目录、独立进程）；macOS 用 open
+    #[cfg(target_os = "windows")]
+    {
+        let mut run = Command::new("cmd");
+        run.args(["/C", "start", "", &dest.to_string_lossy()]);
+        hide_console(&mut run);
+        run.spawn().map_err(|e| format!("启动安装程序失败: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&dest)
+            .spawn()
+            .map_err(|e| format!("启动安装程序失败: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 /// 把课件文档（PPT / Word）转换为 PDF，返回 PDF 字节
 #[tauri::command]
 fn convert_ppt_to_pdf(src: String) -> Result<Vec<u8>, String> {
@@ -1348,7 +1452,9 @@ pub fn run() {
             open_devtools,
             close_webview,
             start_window_drag,
-            board_emit
+            board_emit,
+            fetch_url_text,
+            download_and_install
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

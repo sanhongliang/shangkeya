@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  Download,
   FileText,
   PlayCircle,
 } from 'lucide-react';
@@ -16,6 +17,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import ClassSummaryDialog from '@/components/ClassSummaryDialog';
 import RechargeDialog from '@/components/RechargeDialog';
+import { checkUpdate, downloadUpdate, getCurrentVersion } from '@/api/version';
+import type { UpdateInfo } from '@/api/version';
 import { fetchMyAccount, loadCloudState, setCourseDone } from '@/api/desktop';
 import { useAppData } from '@/data/app-store';
 import { courseFilesLabel } from '@/data/course-label';
@@ -56,6 +59,47 @@ export default function HomePage() {
   const [rechargeOpen, setRechargeOpen] = useState(false);
   const [expiry, setExpiry] = useState<string | null>(null);
   const [expiryChecked, setExpiryChecked] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [curVersion, setCurVersion] = useState('');
+  const [updating, setUpdating] = useState(false);
+
+  // 版本检测：启动时查一次，之后每 6 小时再查（有新版就在公告卡片最下方提示）
+  useEffect(() => {
+    let stopped = false;
+    const run = async () => {
+      void getCurrentVersion().then((v) => {
+        if (!stopped) setCurVersion(v);
+      });
+      const info = await checkUpdate();
+      if (!stopped) setUpdateInfo(info);
+    };
+    void run();
+    const timer = setInterval(() => void run(), 6 * 60 * 60 * 1000);
+    const onFocus = () => void run();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  const installUpdate = async () => {
+    if (!updateInfo || updating) return;
+    setUpdating(true);
+    try {
+      const p = await downloadUpdate(updateInfo);
+      toast.success(
+        p
+          ? '安装包已下载，正在启动安装程序，按提示完成安装即可'
+          : '已打开下载页，请下载最新安装包',
+      );
+    } catch (e) {
+      toast.error(`更新失败：${String(e).replace(/^Error:\s*/, '')}`);
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   // 账号到期时间（老师账号续期提醒）
   useEffect(() => {
@@ -163,6 +207,25 @@ export default function HomePage() {
                         }`
                       : '未设置，请及时续期'}
                   </span>
+                </div>
+              </div>
+            )}
+            {updateInfo && (
+              <div className="shrink-0 px-5 pb-4">
+                <div className="flex items-center gap-2 rounded-md border border-success/40 bg-success/10 px-3 py-2 text-sm text-success">
+                  <Download className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate" title={updateInfo.notes}>
+                    发现新版本 v{updateInfo.version}
+                    {curVersion ? `（当前 v${curVersion}）` : ''}
+                  </span>
+                  <Button
+                    size="sm"
+                    className="h-7 shrink-0 px-2.5 text-xs"
+                    disabled={updating}
+                    onClick={() => void installUpdate()}
+                  >
+                    {updating ? '下载中…' : '立即更新'}
+                  </Button>
                 </div>
               </div>
             )}
