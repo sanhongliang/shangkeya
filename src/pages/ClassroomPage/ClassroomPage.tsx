@@ -447,13 +447,17 @@ export default function ClassroomPage() {
 
   // 课堂信息：优先取课程记录，其次取学员+时间
   const courseId = cwCourseId || null;
-  const studentId = searchParams.get('studentId') ?? '';
   const timeLabel = searchParams.get('time') ?? '';
 
   const course = useMemo(
     () => (courseId ? data.courses.find((c) => c.id === courseId) ?? null : null),
     [courseId, data.courses],
   );
+
+  // 学员 id：URL 带了就用，没带则按课程反推（首页「今日课程」等入口只带 courseId）。
+  // 缺 studentId 时所有「按学员保存」的本机记录（本地课件目录路径、上次打开的课件与页码）
+  // 都会落到同一个空 key 上：表现为「每个学员的课件目录存不住、下次进去回到第一个目录」
+  const studentId = searchParams.get('studentId') || (course?.studentId ?? '');
   const student = course
     ? data.students.find((s) => s.id === course.studentId)
     : data.students.find((s) => s.id === studentId) ?? null;
@@ -873,13 +877,18 @@ export default function ClassroomPage() {
 
   // 本机目录：默认选择第一个课件目录；若该学员上次打开过则恢复上次的目录
   useEffect(() => {
-    if (!tauriMode || roots.length === 0) return;
-    const saved = localStorage.getItem(`skey_imp_root_${studentId}`);
+    if (!tauriMode || roots.length === 0 || !studentId) return;
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(`skey_imp_root_${studentId}`);
+    } catch {
+      /* 忽略存储异常 */
+    }
     const target =
       saved && roots.some((r) => r.path === saved) ? saved : roots[0].path;
     void loadImpRoot(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roots]);
+  }, [roots, studentId]);
 
   // 切换 版本/年级/学期 后树内容变了：展开状态回到默认（只展开第一个根目录），避免沿用上一棵树的状态
   // 必须排在下面的「定位上次打开的文件」之前，否则刚展开的层级会被这里清空

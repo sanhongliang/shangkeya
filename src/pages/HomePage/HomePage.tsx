@@ -168,7 +168,9 @@ export default function HomePage() {
   };
 
   const enterClassroom = (course: ICourse) => {
-    openClassroomWindow(`?courseId=${course.id}`);
+    // 带上 studentId：课堂里「按学员保存」的本机记录（本地课件目录路径、上次打开的课件与页码）
+    // 都以此为 key，缺了就会全体学员共用一个空 key
+    openClassroomWindow(`?studentId=${course.studentId}&courseId=${course.id}`);
   };
 
   return (

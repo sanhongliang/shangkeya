@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,20 +15,56 @@ import { cn } from '@/lib/utils';
 import { courseLabel } from '@/data/course-label';
 import type { ICourse } from '@/data/types';
 
-/* ---------------- 添加充值记录 ---------------- */
+/* ---------------- 添加 / 修改充值记录 ---------------- */
 
-export interface AddRechargeDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onAdd: (fields: { time: string; amount: number; method: string; note: string }) => void;
+export interface RechargeFields {
+  time: string;
+  amount: number;
+  method: string;
+  note: string;
 }
 
-export function AddRechargeDialog({ open, onOpenChange, onAdd }: AddRechargeDialogProps) {
-  const now = new Date();
-  const [time, setTime] = useState(`${toISO(now)} ${String(now.getHours()).padStart(2, '0')}:00`);
+export interface RechargeDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** 修改模式传入原记录，新增时不传 */
+  initial?: RechargeFields | null;
+  onSubmit: (fields: RechargeFields) => void;
+}
+
+/** 记录里的时间是「YYYY-MM-DD HH:mm」，datetime-local 只认「YYYY-MM-DDTHH:mm」 */
+function toInputValue(t?: string | null): string {
+  return t ? t.replace(' ', 'T').slice(0, 16) : '';
+}
+
+export function RechargeDialog({ open, onOpenChange, initial, onSubmit }: RechargeDialogProps) {
+  const editing = !!initial;
+  // 只在弹窗打开时用一次初始值：避免父组件每次渲染传入新对象导致反复重置输入框
+  const initialRef = useRef<RechargeFields | null | undefined>(initial);
+  initialRef.current = initial;
+  const [time, setTime] = useState('');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('微信');
   const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const init = initialRef.current;
+    if (init) {
+      setTime(toInputValue(init.time));
+      setAmount(String(init.amount));
+      setMethod(init.method || '微信');
+      setNote(init.note ?? '');
+    } else {
+      const now = new Date();
+      setTime(
+        `${toISO(now)}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+      );
+      setAmount('');
+      setMethod('微信');
+      setNote('');
+    }
+  }, [open]);
 
   const handleSave = () => {
     const num = Number(amount);
@@ -36,18 +72,18 @@ export function AddRechargeDialog({ open, onOpenChange, onAdd }: AddRechargeDial
       toast.error('请输入正确的充值金额');
       return;
     }
-    onAdd({ time, amount: num, method, note: note.trim() });
-    setAmount('');
-    setNote('');
+    // 统一存成「YYYY-MM-DD HH:mm」，与列表展示、旧数据保持一致
+    const t = time ? time.replace('T', ' ') : `${toISO(new Date())} 00:00`;
+    onSubmit({ time: t, amount: num, method, note: note.trim() });
     onOpenChange(false);
-    toast.success(`充值 ${num} 元已记录`);
+    toast.success(editing ? `充值记录已改为 ${num} 元` : `充值 ${num} 元已记录`);
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[440px]">
         <DialogHeader>
-          <DialogTitle>添加充值记录</DialogTitle>
+          <DialogTitle>{editing ? '修改充值记录' : '添加充值记录'}</DialogTitle>
         </DialogHeader>
         <div className="grid gap-4 py-2">
           <div className="space-y-1.5">
@@ -93,7 +129,7 @@ export function AddRechargeDialog({ open, onOpenChange, onAdd }: AddRechargeDial
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button onClick={handleSave}>添加</Button>
+          <Button onClick={handleSave}>{editing ? '保存' : '添加'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

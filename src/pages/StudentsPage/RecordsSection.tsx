@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CalendarRange, CheckCircle2, Plus, Trash2, Wallet } from 'lucide-react';
+import { CalendarRange, CheckCircle2, Pencil, Plus, Trash2, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
 import ReactECharts from 'echarts-for-react';
 import {
@@ -27,7 +27,7 @@ import {
 } from '@/components/ui/table';
 import { useAppData } from '@/data/app-store';
 import { courseLabelLong } from '@/data/course-label';
-import type { ICourse, IScoreEntry, IStudent } from '@/data/types';
+import type { ICourse, IRecharge, IScoreEntry, IStudent } from '@/data/types';
 import { api } from '@/api/client';
 import { setCourseDone } from '@/api/desktop';
 import { cn } from '@/lib/utils';
@@ -44,7 +44,7 @@ import {
   AddScheduleDialog,
   type AddScheduleValues,
 } from '../SchedulePage/ScheduleDialogs';
-import { AddRechargeDialog, MonthScheduleDialog } from './RecordDialogs';
+import { MonthScheduleDialog, RechargeDialog, type RechargeFields } from './RecordDialogs';
 
 export interface RecordsSectionProps {
   student: IStudent | null;
@@ -54,6 +54,10 @@ export default function RecordsSection({ student }: RecordsSectionProps) {
   const { data, setData } = useAppData();
   const [addCourseOpen, setAddCourseOpen] = useState(false);
   const [addRechargeOpen, setAddRechargeOpen] = useState(false);
+  // 非空即进入「修改充值记录」模式
+  const [editRecharge, setEditRecharge] = useState<IRecharge | null>(null);
+  // 非空即弹出「删除充值记录」确认框
+  const [delRecharge, setDelRecharge] = useState<IRecharge | null>(null);
   const [deleteMode, setDeleteMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -74,6 +78,39 @@ export default function RecordsSection({ student }: RecordsSectionProps) {
       </Card>
     );
   }
+
+  /** 新增 / 修改充值记录：同时改学员「累计充值」（按差额增减，只有总额的老数据也不会被抹掉） */
+  const saveRecharge = (fields: RechargeFields, editing: IRecharge | null) => {
+    setData((prev) => {
+      const recharges = editing
+        ? prev.recharges.map((r) => (r.id === editing.id ? { ...r, ...fields } : r))
+        : [...prev.recharges, { id: `r${Date.now()}`, studentId: student.id, ...fields }];
+      const delta = editing ? fields.amount - editing.amount : fields.amount;
+      return {
+        ...prev,
+        recharges,
+        students: prev.students.map((s) =>
+          s.id === student.id
+            ? { ...s, rechargeTotal: Math.max(0, (s.rechargeTotal ?? 0) + delta) }
+            : s,
+        ),
+      };
+    });
+  };
+
+  const removeRecharge = (rec: IRecharge) => {
+    setData((prev) => ({
+      ...prev,
+      recharges: prev.recharges.filter((r) => r.id !== rec.id),
+      students: prev.students.map((s) =>
+        s.id === student.id
+          ? { ...s, rechargeTotal: Math.max(0, (s.rechargeTotal ?? 0) - rec.amount) }
+          : s,
+      ),
+    }));
+    setDelRecharge(null);
+    toast.success('充值记录已删除');
+  };
 
   const toggleDone = async (id: string) => {
     const target = data.courses.find((c) => c.id === id);
@@ -364,12 +401,13 @@ export default function RecordsSection({ student }: RecordsSectionProps) {
                     <TableHead className="whitespace-nowrap">金额</TableHead>
                     <TableHead className="whitespace-nowrap">方式</TableHead>
                     <TableHead className="whitespace-nowrap">备注</TableHead>
+                    <TableHead className="w-16 whitespace-nowrap">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {recharges.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
+                      <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
                         暂无充值记录
                       </TableCell>
                     </TableRow>
@@ -384,6 +422,28 @@ export default function RecordsSection({ student }: RecordsSectionProps) {
                         <span className="block max-w-[200px] truncate text-muted-foreground">
                           {r.note || '—'}
                         </span>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <div className="flex items-center gap-0.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0"
+                            title="修改这条充值记录"
+                            onClick={() => setEditRecharge(r)}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                            title="删除这条充值记录"
+                            onClick={() => setDelRecharge(r)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -510,18 +570,16 @@ export default function RecordsSection({ student }: RecordsSectionProps) {
           }));
         }}
       />
-      <AddRechargeDialog
-        open={addRechargeOpen}
-        onOpenChange={setAddRechargeOpen}
-        onAdd={(fields) => {
-          setData((prev) => ({
-            ...prev,
-            recharges: [...prev.recharges, { id: `r${Date.now()}`, studentId: student.id, ...fields }],
-            students: prev.students.map((s) =>
-              s.id === student.id ? { ...s, rechargeTotal: s.rechargeTotal + fields.amount } : s,
-            ),
-          }));
+      <RechargeDialog
+        open={addRechargeOpen || !!editRecharge}
+        onOpenChange={(v) => {
+          if (!v) {
+            setAddRechargeOpen(false);
+            setEditRecharge(null);
+          }
         }}
+        initial={editRecharge}
+        onSubmit={(fields) => saveRecharge(fields, editRecharge)}
       />
       <MonthScheduleDialog
         open={monthOpen}
@@ -529,6 +587,29 @@ export default function RecordsSection({ student }: RecordsSectionProps) {
         studentName={student.name}
         courses={courses}
       />
+
+      {/* 删除充值记录确认 */}
+      <AlertDialog open={!!delRecharge} onOpenChange={(v) => !v && setDelRecharge(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除充值记录</AlertDialogTitle>
+            <AlertDialogDescription>
+              {delRecharge
+                ? `确定删除 ${delRecharge.time} 的 ${delRecharge.amount} 元充值记录吗？${student.name} 的累计充值会相应减少，删除后不可恢复。`
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => delRecharge && removeRecharge(delRecharge)}
+            >
+              删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
         <AlertDialogContent>
