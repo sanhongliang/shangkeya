@@ -1214,8 +1214,32 @@ export default function ClassroomPage() {
         ),
       }));
     }
+    // 打开页码：本机文件按路径记忆（与本机目录打开一致），云端/内置课件按课件 id 记忆
+    // 两边必须和 boardContentKey 用同一套 key，否则切换资料后页码对不上，板书所在那一页看不到
+    const selPath = sel?.file?.path ?? null;
+    const openPage = () => (selPath ? pageMemGetLocal(selPath) : pageMemGetCw(sel?.id ?? ''));
     if (sel?.file) {
-      setCurrentOpenPath(null);
+      // 本机文件（带 path）：与「本机目录」里直接点开同一份文件共用同一个板书 key（local:路径），
+      // 否则从本课内容打开时板书 key 变成课件 id，两个入口各存一份，切换资料后看着就是「板书没了」
+      const localPath = sel.file.path ?? null;
+      if (localPath) {
+        // 兼容旧版：这份资料此前可能按课件 id 存过板书与页码，统一成路径 key 时搬一次
+        const newBoardKey = `skey_board_${cwPersistKey}_local:${localPath}`;
+        const oldBoardKey = `skey_board_${cwPersistKey}_${sel.id}`;
+        try {
+          if (!localStorage.getItem(newBoardKey)) {
+            const old = localStorage.getItem(oldBoardKey);
+            if (old) localStorage.setItem(newBoardKey, old);
+          }
+        } catch {
+          /* 存储异常忽略 */
+        }
+        const pageKey = `local:${localPath}`;
+        if (pageMemRef.current[pageKey] === undefined && typeof pageMemRef.current[sel.id] === 'number') {
+          pageMemSet(pageKey, pageMemRef.current[sel.id]);
+        }
+      }
+      setCurrentOpenPath(localPath);
       const kind = isTiff(sel.file.mime, sel.file.name)
         ? 'tiff'
         : isPdf(sel.file.mime, sel.file.name)
@@ -1250,7 +1274,7 @@ export default function ClassroomPage() {
           // 后台预解析缓存命中：直接显示，不重新解析
           setPdfImages(cached);
           setPdfForId(sel.id);
-          setPage(pageMemGetCw(sel.id));
+          setPage(openPage());
         } else {
           loadCoursewareBlob(sel)
             .then(async (blob) => {
@@ -1260,7 +1284,7 @@ export default function ClassroomPage() {
               if (cancelled) return;
               setPdfImages(imgs);
               setPdfForId(sel.id);
-              setPage(pageMemGetCw(sel.id));
+              setPage(openPage());
             })
             .catch((e) => toast.error('PDF 解析失败：' + (e instanceof Error ? e.message : String(e))))
             .finally(() => {
@@ -1281,7 +1305,7 @@ export default function ClassroomPage() {
           if (deferred.frames[0]) setTiffAspect(deferred.frames[0].width / deferred.frames[0].height);
           setTiffPageUrl(null);
           setPdfForId(sel.id);
-          setPage(pageMemGetCw(sel.id));
+          setPage(openPage());
         };
         if (cached) {
           void useCached(cached);
@@ -1306,7 +1330,7 @@ export default function ClassroomPage() {
             url = URL.createObjectURL(blob);
             setPdfImages([url]);
             setPdfForId(sel.id);
-            setPage(pageMemGetCw(sel.id));
+            setPage(openPage());
           })
           .catch(() => toast.error('课件文件读取失败'));
       } else if (kind === 'ppt') {
@@ -1323,7 +1347,7 @@ export default function ClassroomPage() {
         // 视频/音频课件：读取文件 → 播放器（黑板窗口 overlay，浏览器模式课堂占位区显示）
         setPdfImages(null);
         setPdfForId(sel.id);
-        setPage(pageMemGetCw(sel.id));
+        setPage(openPage());
         loadCoursewareBlob(sel)
           .then((blob) => {
             if (cancelled || !blob) return;
@@ -1344,7 +1368,7 @@ export default function ClassroomPage() {
         // HTML 网页课件：读取内容 → iframe overlay 全幅显示（黑板窗口 overlay，浏览器模式课堂占位区显示）
         setPdfImages(null);
         setPdfForId(sel.id);
-        setPage(pageMemGetCw(sel.id));
+        setPage(openPage());
         loadCoursewareBlob(sel)
           .then(async (blob) => {
             if (cancelled || !blob) return;

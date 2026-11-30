@@ -87,20 +87,42 @@ function boardStoreKey(k?: string): string {
   return k ? `skey_board_${k}` : '';
 }
 
-/** 读取已保存的板书；无数据/损坏/超限时返回空白页 */
+/** 板书内存副本：本机存储只防「关掉程序」，同一次运行内的切换以内存为准。
+ *  原因：切换资料时画布组件按新 key 重建，React 会「先渲染新实例（读存储）、再卸载旧实例（写存储）」，
+ *  只读存储就会读到上一次落盘的内容（甚至空白），表现为切换资料后板书消失。 */
+const boardMem = new Map<string, IShape[][]>();
+
+/** 读取已保存的板书；内存优先，其次本机存储；无数据/损坏/超限时返回空白页 */
 function loadBoardPages(k?: string): IShape[][] {
   const blank = () => Array.from({ length: PAGE_COUNT }, () => [] as IShape[]);
   if (!k) return blank();
+  const mem = boardMem.get(k);
+  if (mem) return mem.map((pg) => (Array.isArray(pg) ? [...pg] : []));
+  let saved: IShape[][] | null = null;
   try {
     const raw = localStorage.getItem(boardStoreKey(k));
-    if (!raw) return blank();
-    const saved = JSON.parse(raw) as IShape[][];
-    if (!Array.isArray(saved)) return blank();
-    const out = blank();
-    for (let i = 0; i < PAGE_COUNT; i++) if (Array.isArray(saved[i])) out[i] = saved[i];
-    return out;
+    if (raw) {
+      const parsed = JSON.parse(raw) as IShape[][];
+      if (Array.isArray(parsed)) saved = parsed;
+    }
   } catch {
-    return blank();
+    saved = null;
+  }
+  const out = blank();
+  if (saved) for (let i = 0; i < PAGE_COUNT; i++) if (Array.isArray(saved[i])) out[i] = saved[i];
+  // 首次读入即进内存：之后同一内容切走再切回，读到的就是最新笔迹（不受落盘延迟影响）
+  boardMem.set(k, out);
+  return out.map((pg) => [...pg]);
+}
+
+/** 写板书：立即更新内存副本，本机存储失败（配额不足等）也不影响本次课堂内切换 */
+function saveBoardPages(k: string | undefined, pages: IShape[][]): void {
+  if (!k) return;
+  boardMem.set(k, pages);
+  try {
+    localStorage.setItem(boardStoreKey(k), JSON.stringify(pages));
+  } catch {
+    /* 本机存储配额不足时忽略，不影响课堂书写 */
   }
 }
 
@@ -955,27 +977,21 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
   useEffect(() => {
     pagesRef.current = pages;
   }, [pages]);
-  // 板书持久化：笔迹变化后 400ms 写入本机；切换课件/黑板/图片（组件重建）或刷新、重启后，
-  // 回到同一内容时笔迹仍在。卸载时立即补写一次，保证最后一笔不丢。
+  // 板书持久化：笔迹变化立即进内存副本，400ms 后再落本机存储；切换课件/黑板/图片（组件重建）或刷新、
+  // 重启后，回到同一内容时笔迹仍在。卸载时立即补写一次，保证最后一笔不丢。
   useEffect(() => {
     if (!persistKey) return;
+    // 笔迹一变就同步内存副本（不等 400ms）：否则刚写完就切资料，新资料重建时读不到这一笔
+    boardMem.set(persistKey, pages);
     const t = window.setTimeout(() => {
-      try {
-        localStorage.setItem(boardStoreKey(persistKey), JSON.stringify(pagesRef.current));
-      } catch {
-        /* 本机存储配额不足时忽略，不影响课堂书写 */
-      }
+      saveBoardPages(persistKey, pagesRef.current);
     }, 400);
     return () => window.clearTimeout(t);
   }, [pages, persistKey]);
   useEffect(() => {
     if (!persistKey) return;
     return () => {
-      try {
-        localStorage.setItem(boardStoreKey(persistKey), JSON.stringify(pagesRef.current));
-      } catch {
-        /* 忽略 */
-      }
+      saveBoardPages(persistKey, pagesRef.current);
     };
   }, [persistKey]);
   const historyRef = useRef<IShape[][][]>([]);
