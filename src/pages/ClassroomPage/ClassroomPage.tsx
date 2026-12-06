@@ -396,24 +396,41 @@ export default function ClassroomPage() {
     : pdfForId ?? cwSelId ?? 'plain';
   // 页码记忆写入：翻页即记到当前内容的 key；切换到别的内容时只结算旧 key，不把旧页码错记到新内容
   const pagePersistRef = useRef({ key: boardContentKey, page });
+  /** 把整份页码记忆落盘（内存是最新值，localStorage 只做持久化） */
+  const persistPages = () => {
+    try {
+      localStorage.setItem(`skey_pages_${cwPersistKey}`, JSON.stringify(pageMemRef.current));
+    } catch {
+      /* 本机存储配额不足时忽略 */
+    }
+  };
   useEffect(() => {
     const prev = pagePersistRef.current;
     if (prev.key !== boardContentKey) {
       pageMemRef.current[prev.key] = prev.page;
       pagePersistRef.current = { key: boardContentKey, page };
+      // 切走的那一下也要落盘：否则刚翻到的页只留在内存，关课堂/换资料后就回不到那一页
+      persistPages();
       return;
     }
     pageMemRef.current[boardContentKey] = page;
     pagePersistRef.current = { key: boardContentKey, page };
-    const t = window.setTimeout(() => {
+    const t = window.setTimeout(persistPages, 300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, boardContentKey, cwPersistKey]);
+  // 关课堂（组件卸载）时把当前页补写进记忆并落盘：防抖窗口内退出也不会丢当前页
+  useEffect(() => {
+    return () => {
+      const cur = pagePersistRef.current;
+      if (cur.key) pageMemRef.current[cur.key] = cur.page;
       try {
         localStorage.setItem(`skey_pages_${cwPersistKey}`, JSON.stringify(pageMemRef.current));
       } catch {
-        /* 本机存储配额不足时忽略 */
+        /* 忽略存储异常 */
       }
-    }, 300);
-    return () => window.clearTimeout(t);
-  }, [page, boardContentKey, cwPersistKey]);
+    };
+  }, [cwPersistKey]);
   const [tiffMeta, setTiffMeta] = useState<TiffDeferred | null>(null);
   const [tiffLoading, setTiffLoading] = useState(false);
   // 逐帧解码：当前帧图片（按需加载）
@@ -530,11 +547,24 @@ export default function ClassroomPage() {
   /** 该学员「上次打开的本地课件」记录：路径 + 停留页码 + 所属目录/版本/年级/学期 */
   const lastLocalRec = (): LocalLastRec | null =>
     studentId ? readJson<LocalLastRec>(`skey_local_last_${studentId}`) : null;
-  /** 本机课件的打开页码：先看本节课自己的记忆，没有就接着该学员上次打开同一份的页码。
+  /** 本机课件的打开页码：本节课记忆 → 上节课同一份文件的记忆 → 该学员上次打开的页码。
    *  （换课、换天、从上节课导入时都能落回上次讲到的那一页，而不是从第一页重开） */
   const pageMemGetLocal = (path: string): number => {
     const cur = pageMemGet(`local:${path}`);
     if (cur > 0) return cur;
+    // 上节课里同一份本机课件讲到第几页（从「前节内容」加入本课 / 从上节课导入时接着讲）
+    const prevPages =
+      readJson<Record<string, number>>(`skey_pages_${prevCourseWithFiles?.id ?? 'none'}`) ?? {};
+    const prevByPath = prevPages[`local:${path}`];
+    if (typeof prevByPath === 'number' && Number.isFinite(prevByPath) && prevByPath > 0) {
+      return Math.floor(prevByPath);
+    }
+    // 旧版本按课件 id 记的上节课页码：同一路径的课件对回去
+    const prevSame = prevFiles.find((f) => f.file?.path === path);
+    const prevById = prevSame ? prevPages[prevSame.id] : undefined;
+    if (typeof prevById === 'number' && Number.isFinite(prevById) && prevById > 0) {
+      return Math.floor(prevById);
+    }
     const last = lastLocalRec();
     if (
       last &&
@@ -728,7 +758,8 @@ export default function ClassroomPage() {
       readJson<Record<string, number>>(`skey_pages_${prevCourseWithFiles?.id ?? 'none'}`) ?? {};
     const fromLast =
       last && (last.path === target.file?.path || last.name === target.name) ? last.page : undefined;
-    const fromPrev = prevPages[targetKey];
+    const fromPrev =
+      prevPages[targetKey] ?? (target.file?.path ? prevPages[target.id] : undefined);
     const want = Math.max(
       typeof fromLast === 'number' && Number.isFinite(fromLast) ? Math.floor(fromLast) : 0,
       typeof fromPrev === 'number' && Number.isFinite(fromPrev) ? Math.floor(fromPrev) : 0,
