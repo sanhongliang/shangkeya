@@ -438,6 +438,10 @@ export default function ClassroomPage() {
   const lastBoardRecRef = useRef<LastBoardRec | null>(null);
   // 课件是否正在加载（PDF/TIFF 解析中）：此时 page 还是初值 0，不能拿去落盘，否则会把上次讲到的那一页冲掉
   const loadingBoardRef = useRef(false);
+  // 页码落盘所需的「课程 key + 内容 key」快照：推给黑板窗口，让它在翻页时就按同一套键写本机，
+// 不必依赖事件回传到主窗口（回传一旦丢失，主窗口 page 停在 0，保存下来就永远是第一页）
+  const pageKeyInfoRef = useRef({ course: cwPersistKey, content: boardContentKey });
+  pageKeyInfoRef.current = { course: cwPersistKey, content: boardContentKey };
   /** 整份页码表落盘（旧格式兼容：跨课回退、旧版本仍按这张表读）。
    *  写之前先合一次磁盘，避免另一个窗口刚写的其他内容被本窗口的旧快照覆盖 */
   const persistPages = () => {
@@ -2145,6 +2149,8 @@ export default function ClassroomPage() {
       isTiffMode: s.isTiffMode,
       penetrateNextUrl: s.penetrateNextUrl,
       persistKey: `${cwPersistKey}_${boardContentKey}`,
+      pageCourse: pageKeyInfoRef.current.course,
+      pageContent: pageKeyInfoRef.current.content,
     });
     sendToBoard('bc:props', {
       tool: s.tool,
@@ -2162,6 +2168,8 @@ export default function ClassroomPage() {
       timerText: s.timerText,
       penetrateNextUrl: s.penetrateNextUrl,
       persistKey: `${cwPersistKey}_${boardContentKey}`,
+      pageCourse: pageKeyInfoRef.current.course,
+      pageContent: pageKeyInfoRef.current.content,
     });
     sendToBoard('bc:resetKey', boardContentKey);
     sendToBoard('bc:image', s.bgImage ?? null);
@@ -2417,7 +2425,11 @@ export default function ClassroomPage() {
   useEffect(() => {
     if (!tauriMode || !boardWinOk) return;
     sendToBoard('bc:resetKey', boardContentKey);
-    sendToBoard('bc:props', { persistKey: `${cwPersistKey}_${boardContentKey}` });
+    sendToBoard('bc:props', {
+      persistKey: `${cwPersistKey}_${boardContentKey}`,
+      pageCourse: cwPersistKey,
+      pageContent: boardContentKey,
+    });
   }, [tauriMode, boardWinOk, sendToBoard, boardContentKey, cwPersistKey]);
 
   // 当前页背景 / 页码 / 页数同步（值去重：即使 effect 因依赖变化重跑，值不变也不重发，
@@ -2506,7 +2518,11 @@ export default function ClassroomPage() {
           if (cancelled) return;
           const n = Number(e.payload);
           // 仅接受有限非负页码；异常/陈旧 payload 不强制归零（避免翻页跳回第一页）
-          if (Number.isFinite(n) && n >= 0) setPage(n);
+          if (Number.isFinite(n) && n >= 0) {
+            setPage(n);
+            // 同步按当前内容键落盘：不等 state 更新后的 effect，避免页码只活在内存里
+            pageCommit(pageKeyInfoRef.current.content, n);
+          }
         }),
       )
       .then((u) => {
@@ -3396,7 +3412,10 @@ export default function ClassroomPage() {
                   ? createBoardWindow
                   : undefined
               }
-              onPageChange={setPage}
+              onPageChange={(p) => {
+                setPage(p);
+                pageCommit(pageKeyInfoRef.current.content, p);
+              }}
               onClear={() => toast.info('本页板书已清空')}
             />
           )}

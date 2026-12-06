@@ -26,6 +26,10 @@ interface BcInit {
   penetrateNextUrl?: string | null;
   /** 板书持久化 key（课程 + 当前课件/黑板内容）：切换课件/黑板/图片再切回来，笔迹仍在 */
   persistKey?: string;
+  /** 页码落盘的键：课程 key + 内容 key，由课堂窗口按同一套规则给出，
+   *  翻页时本窗口直接按它写本机，不依赖翻页事件回传到课堂窗口 */
+  pageCourse?: string;
+  pageContent?: string;
 }
 
 /**
@@ -48,6 +52,12 @@ export default function BlackboardCanvasPage() {
   const [key, setKey] = useState('plain');
   // 板书持久化 key（主窗口随状态推送）：「当前内容」的笔迹按它存取
   const [persistKey, setPersistKey] = useState('');
+  // 页码落盘键（课程 key + 内容 key）：翻页即按它写本机，主窗口重进课堂时读同一套键
+  const pageStoreRef = useRef<{ course: string; content: string }>({ course: '', content: '' });
+  // 当前页码的最新值（关闭窗口时补写用，闭包里拿不到最新 state）
+  const pageRef = useRef(0);
+  // 本窗口是否已经因用户翻页写过页码（没翻过就别补写，免得把初值 0 写进去）
+  const pageTouchedRef = useRef(false);
   const [zoomSync, setZoomSync] = useState<number | null>(null);
   // 视频/音频课件播放信息（课堂窗口经 bc:media 推送，黑板窗口 overlay 播放）
   const [media, setMedia] = useState<MediaInfo | null>(null);
@@ -69,6 +79,10 @@ export default function BlackboardCanvasPage() {
         const p = e.payload as BcInit;
         setInit(p);
         if (typeof p.persistKey === 'string') setPersistKey(p.persistKey);
+        if (typeof p.pageCourse === 'string' && typeof p.pageContent === 'string') {
+          pageStoreRef.current = { course: p.pageCourse, content: p.pageContent };
+          pageTouchedRef.current = false;
+        }
         setPageCount(p.pageCount ?? 1);
         if (typeof p.boardAspect === 'number' && p.boardAspect > 0) {
           aspectRef.current = p.boardAspect;
@@ -83,6 +97,11 @@ export default function BlackboardCanvasPage() {
         const payload = e.payload as Partial<BcInit>;
         setPatch((prev) => ({ ...prev, ...payload }));
         if (typeof payload.persistKey === 'string') setPersistKey(payload.persistKey);
+        if (typeof payload.pageCourse === 'string' && typeof payload.pageContent === 'string') {
+          // 内容切换：换键的同时清掉「已翻页」标记，避免把上一份课件的页码写到新内容上
+          if (pageStoreRef.current.content !== payload.pageContent) pageTouchedRef.current = false;
+          pageStoreRef.current = { course: payload.pageCourse, content: payload.pageContent };
+        }
         if (typeof payload.boardAspect === 'number' && payload.boardAspect > 0) {
           aspectRef.current = payload.boardAspect;
         }
@@ -160,6 +179,8 @@ export default function BlackboardCanvasPage() {
     return () => {
       disposed = true;
       unsubs.forEach((f) => f());
+      // 窗口被关掉时也把翻到的页码补写一次（组件清理在窗口销毁前不一定来得及）
+      if (pageTouchedRef.current) writePageNow(pageRef.current);
     };
   }, []);
 
@@ -172,14 +193,20 @@ export default function BlackboardCanvasPage() {
         e.preventDefault();
         setPage((p) => {
           const np = Math.max(0, p - 1);
-          if (np !== p) void emitSafe('bc:pageChanged', np);
+          if (np !== p) {
+            writePageNow(np);
+            void emitSafe('bc:pageChanged', np);
+          }
           return np;
         });
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setPage((p) => {
           const np = Math.min(pageCount - 1, p + 1);
-          if (np !== p) void emitSafe('bc:pageChanged', np);
+          if (np !== p) {
+            writePageNow(np);
+            void emitSafe('bc:pageChanged', np);
+          }
           return np;
         });
       }
@@ -289,6 +316,8 @@ export default function BlackboardCanvasPage() {
   // 关闭自己（通知主窗口回退，然后关闭）
   const closeSelf = async () => {
     try {
+      // 关窗前补写一次：窗口销毁时 React 清理不一定跑，翻到的那一页先落到本机
+      if (pageTouchedRef.current) writePageNow(pageRef.current);
       void emitSafe('bc:closed');
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       await getCurrentWindow().close();
@@ -299,7 +328,26 @@ export default function BlackboardCanvasPage() {
 
   const onPageChange = (p: number) => {
     setPage(p);
+    writePageNow(p);
     void emitSafe('bc:pageChanged', p);
+  };
+
+  /** 翻页即落盘：由本窗口按课堂窗口给的同一套键写本机（单条 + 整表）。
+   *  翻页事件回传万一漏掉，课堂窗口的 page 会停在 0、存下来永远是第一页；这里直接写，绕开这条链 */
+  const writePageNow = (p: number) => {
+    const { course, content } = pageStoreRef.current;
+    pageRef.current = p;
+    pageTouchedRef.current = true;
+    if (!course || !content) return;
+    try {
+      localStorage.setItem(`skey_pg_${course}__${encodeURIComponent(content)}`, String(p));
+      const raw = localStorage.getItem(`skey_pages_${course}`);
+      const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+      map[content] = p;
+      localStorage.setItem(`skey_pages_${course}`, JSON.stringify(map));
+    } catch {
+      /* 本机存储配额不足时忽略 */
+    }
   };
 
   // 黑板窗口内提示（课堂窗口的提示会被黑板窗口盖住，改在本窗口显示）
