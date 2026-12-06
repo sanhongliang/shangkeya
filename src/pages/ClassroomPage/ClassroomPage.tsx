@@ -434,6 +434,10 @@ export default function ClassroomPage() {
     : pdfForId ?? cwSelId ?? 'plain';
   // 页码记忆写入：翻页即记到当前内容的 key；切换到别的内容时只结算旧 key，不把旧页码错记到新内容
   const pagePersistRef = useRef({ key: boardContentKey, page });
+  // 「本节课最后打开内容」记录的最新快照（key/id/path/name/page），关课堂时用它补写一次
+  const lastBoardRecRef = useRef<LastBoardRec | null>(null);
+  // 课件是否正在加载（PDF/TIFF 解析中）：此时 page 还是初值 0，不能拿去落盘，否则会把上次讲到的那一页冲掉
+  const loadingBoardRef = useRef(false);
   /** 整份页码表落盘（旧格式兼容：跨课回退、旧版本仍按这张表读）。
    *  写之前先合一次磁盘，避免另一个窗口刚写的其他内容被本窗口的旧快照覆盖 */
   const persistPages = () => {
@@ -450,6 +454,8 @@ export default function ClassroomPage() {
   /** 把某个内容的页码立刻写进单条记录（翻页即写，不依赖防抖窗口、也不怕窗口被直接关掉） */
   const pageCommit = (key: string, value: number) => {
     if (!key) return;
+    // 加载/恢复途中页码仍是初值 0：此时落盘会把「上次讲到第几页」冲成第一页
+    if (value === 0 && loadingBoardRef.current) return;
     pageMemRef.current[key] = value;
     writePageOne(cwPersistKey, key, value);
     persistPages();
@@ -473,8 +479,20 @@ export default function ClassroomPage() {
       const cur = pagePersistRef.current;
       if (cur.key) {
         try {
-          pageMemRef.current[cur.key] = cur.page;
-          writePageOne(cwPersistKey, cur.key, cur.page);
+          if (!(cur.page === 0 && loadingBoardRef.current)) {
+            pageMemRef.current[cur.key] = cur.page;
+            writePageOne(cwPersistKey, cur.key, cur.page);
+          }
+          // 「最后打开内容」记录也立刻补写：它平时是 300ms 防抖，关课堂的一瞬间容易还没落到本机，
+          // 重进课堂时就找不到这份课件（或回到旧页码）
+          const rec = lastBoardRecRef.current;
+          if (rec) {
+            writeJson(`skey_last_board_${cwPersistKey}`, {
+              ...rec,
+              page: cur.page === 0 && loadingBoardRef.current ? rec.page : cur.page,
+              ts: Date.now(),
+            });
+          }
         } catch {
           /* 忽略存储异常 */
         }
@@ -488,6 +506,8 @@ export default function ClassroomPage() {
   }, [cwPersistKey]);
   const [tiffMeta, setTiffMeta] = useState<TiffDeferred | null>(null);
   const [tiffLoading, setTiffLoading] = useState(false);
+  // 页码落盘前要知道课件是否还在解析（解析中 page 是初值 0，不能当成真实停留位置）
+  loadingBoardRef.current = pdfLoading || tiffLoading;
   // 逐帧解码：当前帧图片（按需加载）
   const [tiffPageUrl, setTiffPageUrl] = useState<string | null>(null);
   // 渗透显示：下一页课件帧图片（书写工具渗透框内容；多页 TIFF 才有）
@@ -602,26 +622,36 @@ export default function ClassroomPage() {
   /** 该学员「上次打开的本地课件」记录：路径 + 停留页码 + 所属目录/版本/年级/学期 */
   const lastLocalRec = (): LocalLastRec | null =>
     studentId ? readJson<LocalLastRec>(`skey_local_last_${studentId}`) : null;
+  /** 「本节最后打开内容」里记的页码：关课堂/翻页时都会写，是最后一次真实停留位置，
+   *  用它给所有读页码的入口兜底，防止某一路记录被写回 0 后重开回到第一页 */
+  const lastBoardPageOf = (contentKey: string): number => {
+    const rec = readJson<LastBoardRec>(`skey_last_board_${cwPersistKey}`);
+    if (!rec || rec.key !== contentKey) return 0;
+    return typeof rec.page === 'number' && Number.isFinite(rec.page)
+      ? Math.max(0, Math.floor(rec.page))
+      : 0;
+  };
   /** 本机课件的打开页码：本节课记忆 → 上节课同一份文件的记忆 → 该学员上次打开的页码。
    *  （换课、换天、从上节课导入时都能落回上次讲到的那一页，而不是从第一页重开） */
   const pageMemGetLocal = (path: string): number => {
     const key = `local:${path}`;
+    const recPage = lastBoardPageOf(key);
     // 本节课对这份文件有明确记录（含第 1 页 = 0）就以它为准，不再往前翻
     const cur = readPageOne(cwPersistKey, key);
-    if (typeof cur === 'number') return cur;
+    if (typeof cur === 'number') return Math.max(cur, recPage);
     const curMap = pageMemGet(key);
-    if (curMap > 0) return curMap;
+    if (curMap > 0) return Math.max(curMap, recPage);
     // 上节课里同一份本机课件讲到第几页（从「前节内容」加入本课 / 从上节课导入时接着讲）
     const prevId = prevCourseWithFiles?.id ?? 'none';
     const prevByPath = readPageOf(prevId, key);
     if (typeof prevByPath === 'number' && prevByPath > 0) {
-      return prevByPath;
+      return Math.max(prevByPath, recPage);
     }
     // 旧版本按课件 id 记的上节课页码：同一路径的课件对回去
     const prevSame = prevFiles.find((f) => f.file?.path === path);
     if (prevSame) {
       const prevById = readPageOf(prevId, prevSame.id);
-      if (typeof prevById === 'number' && prevById > 0) return prevById;
+      if (typeof prevById === 'number' && prevById > 0) return Math.max(prevById, recPage);
     }
     const last = lastLocalRec();
     if (
@@ -631,18 +661,19 @@ export default function ClassroomPage() {
       Number.isFinite(last.page) &&
       last.page > 0
     ) {
-      return Math.floor(last.page);
+      return Math.max(Math.floor(last.page), recPage);
     }
-    return 0;
+    return recPage;
   };
   /** 云端课件（课件库）的打开页码：先看本节课记忆，没有就接着上节课同一份课件的页码 */
   const pageMemGetCw = (id: string): number => {
+    const recPage = lastBoardPageOf(id);
     const cur = readPageOne(cwPersistKey, id);
-    if (typeof cur === 'number') return cur;
+    if (typeof cur === 'number') return Math.max(cur, recPage);
     const curMap = pageMemGet(id);
-    if (curMap > 0) return curMap;
+    if (curMap > 0) return Math.max(curMap, recPage);
     const v = readPageOf(prevCourseWithFiles?.id ?? 'none', id);
-    return typeof v === 'number' && v > 0 ? v : 0;
+    return Math.max(typeof v === 'number' && v > 0 ? v : 0, recPage);
   };
   /** 把页码写进本节课的页码记忆并落盘（打开逻辑只认这份记忆，跨课衔接要先写进来） */
   const pageMemSet = (key: string, value: number) => {
@@ -702,6 +733,8 @@ export default function ClassroomPage() {
   lessonFilesRef.current = lessonFiles;
   useEffect(() => {
     if (boardContentKey === 'plain') return;
+    // 加载途中的 0 页还不是真实停留位置，别写进「最后打开内容」
+    if (page === 0 && loadingBoardRef.current) return;
     const name = currentOpenPath
       ? lessonFilesRef.current.find((f) => f.file?.path === currentOpenPath)?.name ??
         localNodeCacheRef.current.get(`local-${currentOpenPath}`)?.name ??
@@ -715,6 +748,7 @@ export default function ClassroomPage() {
       page,
       ts: Date.now(),
     };
+    lastBoardRecRef.current = rec;
     const t = window.setTimeout(() => {
       writeJson(`skey_last_board_${cwPersistKey}`, rec);
       if (cwSelId) localStorage.setItem('skey_last_open_cw', cwSelId);
@@ -746,6 +780,8 @@ export default function ClassroomPage() {
     selVer,
     selGrade,
     selSem,
+    pdfLoading,
+    tiffLoading,
   ]);
 
   // 持久化：前节内容加入本课的课件 id（按课程隔离）
