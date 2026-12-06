@@ -428,10 +428,13 @@ export default function ClassroomPage() {
     });
   const [currentOpenPath, setCurrentOpenPath] = useState<string | null>(null);
   // 「当前黑板内容」的稳定标识：本机目录文件按路径区分，其余按 课件 id / plain（黑板）区分。
-  // 板书笔迹与页码都按这个 key 记忆，切换不同课件、黑板、图片后切回来还在
+  // 板书笔迹与页码都按这个 key 记忆，切换不同课件、黑板、图片后切回来还在。
+  // 注意：必须由「选中课件」优先决定，不能反过来让 pdfForId 抢先——打开过一份本机课件后，
+  // pdfForId 会留在本机导入标记上，再点本课内容里的云端课件时 key 会变成那个标记，
+  // 所有云端课件共用同一个页码键，表现就是每次打开都回到第一页
   const boardContentKey = currentOpenPath
     ? `local:${currentOpenPath}`
-    : pdfForId ?? cwSelId ?? 'plain';
+    : cwSelId ?? pdfForId ?? 'plain';
   // 页码记忆写入：翻页即记到当前内容的 key；切换到别的内容时只结算旧 key，不把旧页码错记到新内容
   const pagePersistRef = useRef({ key: boardContentKey, page });
   // 「本节课最后打开内容」记录的最新快照（key/id/path/name/page），关课堂时用它补写一次
@@ -787,6 +790,34 @@ export default function ClassroomPage() {
     pdfLoading,
     tiffLoading,
   ]);
+
+  // 页码跟着课件节点走：把当前停留页写进「本课课件目录」里这一份的 lastPage。
+  // 它跟课件列表同源保存，是页码的第二份记录——本机页码键万一没对上，点开这份课件也能接着讲
+  useEffect(() => {
+    const selId = cwSelId;
+    const curCourseId = course?.id;
+    if (!selId || !curCourseId) return;
+    if (loadingBoardRef.current) return;
+    const t = window.setTimeout(() => {
+      setData((prev) => {
+        let changed = false;
+        const courses = prev.courses.map((c) => {
+          if (c.id !== curCourseId) return c;
+          const files = c.files ?? [];
+          if (!files.some((f) => f.id === selId)) return c;
+          const next = files.map((f) => {
+            if (f.id !== selId || f.lastPage === page) return f;
+            changed = true;
+            return { ...f, lastPage: page };
+          });
+          return changed ? { ...c, files: next } : c;
+        });
+        return changed ? { ...prev, courses } : prev;
+      });
+    }, 300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, cwSelId, course?.id]);
 
   // 持久化：前节内容加入本课的课件 id（按课程隔离）
   useEffect(() => {
@@ -1341,7 +1372,22 @@ export default function ClassroomPage() {
     // 打开页码：本机文件按路径记忆（与本机目录打开一致），云端/内置课件按课件 id 记忆
     // 两边必须和 boardContentKey 用同一套 key，否则切换资料后页码对不上，板书所在那一页看不到
     const selPath = sel?.file?.path ?? null;
-    const openPage = () => (selPath ? pageMemGetLocal(selPath) : pageMemGetCw(sel?.id ?? ''));
+    // 打开哪份课件就把「本机路径」同步成哪份：云端课件（没有路径）必须清空，
+    // 否则上一份本机课件的路径会留在 key 上，页码写到上一份身上、读取又按本课件的 id 读，
+    // 结果就是每次点开都从第一页开始
+    if (sel) {
+      setCurrentOpenPath(selPath);
+      if (!selPath) setPdfForId(null);
+    }
+    const openPage = () => {
+      // 课件节点上随课程一起保存的停留页优先参与比较：这条链跟「课件列表」同源，
+      // 重进课堂点开同一份课件时即使本机页码键没对上，也能接着上次那一页
+      const nodePage = typeof sel?.lastPage === 'number' && Number.isFinite(sel.lastPage)
+        ? Math.max(0, Math.floor(sel.lastPage))
+        : 0;
+      const byKey = selPath ? pageMemGetLocal(selPath) : pageMemGetCw(sel?.id ?? '');
+      return Math.max(byKey, nodePage);
+    };
     if (sel?.file) {
       // 本机文件（带 path）：与「本机目录」里直接点开同一份文件共用同一个板书 key（local:路径），
       // 否则从本课内容打开时板书 key 变成课件 id，两个入口各存一份，切换资料后看着就是「板书没了」

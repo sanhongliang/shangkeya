@@ -135,6 +135,9 @@ export interface ICourseNode {
   type: 'folder' | 'file';
   children?: ICourseNode[];
   file?: ICourseFileMeta | null; // 文件课件：元数据，文件本体存 IndexedDB（key = id）或本机 path
+  /** 上次讲到第几页（0 基）：随课件节点一起保存，重进课堂点开这份课件时直接接着这一页。
+   *  页码另有一套按课程+内容键的本机记录，这里是跟着课件走的第二份，任一路丢了都能接上 */
+  lastPage?: number;
 }
 
 export interface IAppData {
