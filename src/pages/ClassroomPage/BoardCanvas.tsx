@@ -1141,6 +1141,10 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
     // 高 DPI：后备像素 = 逻辑尺寸 × dpr（见 dpr 定义）。这里统一设一次变换，
     // 后面所有绘制（背景、笔迹、形状、光标）都按逻辑像素坐标进行，视觉尺寸不变、采样密度翻倍。
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // 线型状态会留在同一个 2D 上下文里：上一帧用「虚线」写过字后，背景网格线/黑板边框会跟着变虚线。
+    // 每帧重绘前先清掉虚线设置，背景始终按实线画（笔迹各自在 beginStroke 里设定自己的线型）
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
     const logW = Math.max(1, Math.round(canvas.width / dpr));
     const logH = Math.max(1, Math.round(canvas.height / dpr));
     // 形状坐标基准：统一以「标签容器」（canvas 逻辑尺寸）为标准——

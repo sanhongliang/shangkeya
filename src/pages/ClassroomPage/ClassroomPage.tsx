@@ -2094,7 +2094,11 @@ export default function ClassroomPage() {
         minWidth: 300,
         minHeight: 200,
         decorations: false,
-        resizable: true,
+        // 黑板尺寸由课堂占位区与黑板比例决定（贴合逻辑由程序 setSize 校正），
+        // 不允许用户手动拖边改变大小，否则会和占位区对不上、比例被拉歪
+        resizable: false,
+        maximizable: false,
+        minimizable: false,
         url: 'index.html#/blackboard-canvas',
         // 黑板作为课堂窗口的子窗口（owned）：Windows 原生保证永远显示在课堂窗口上方、随课堂移动，
         // 层级不再需要任何手动 Z 序代码；课堂关闭时 owned 子窗口自动随父关闭（Rust Destroyed 双保险）
