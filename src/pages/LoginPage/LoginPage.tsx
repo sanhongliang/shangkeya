@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { GraduationCap, LogIn, UserPlus, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
@@ -60,16 +60,16 @@ export default function LoginPage() {
     }
   }, []);
 
-  const handleSubmit = async () => {
-    if (!username.trim() || !password.trim()) {
+  const handleSubmit = async (u = username, p = password) => {
+    if (!u.trim() || !p.trim()) {
       toast.error('请输入账号和密码');
       return;
     }
     setBusy(true);
-    const r = await login(username, password);
+    const r = await login(u, p);
     setBusy(false);
     if (r.ok) {
-      if (remember) saveRemember(username.trim(), password);
+      if (remember) saveRemember(u.trim(), p);
       else clearRemember();
       toast.success('登录成功');
       navigate('/home');
@@ -77,6 +77,24 @@ export default function LoginPage() {
       toast.error(r.message ?? '登录失败');
     }
   };
+
+  // 登录态过期被带回登录页时：本机存了账号密码就直接替用户登一次
+  // （用户口径：任何状态重新登录都要恢复正常，不能让人盯着登录页反复点）
+  const autoTriedRef = useRef(false);
+  useEffect(() => {
+    if (autoTriedRef.current) return;
+    autoTriedRef.current = true;
+    const r = loadRemember();
+    if (!r.username || !r.password) return;
+    try {
+      if (sessionStorage.getItem('shangkeya:autologin') === '1') return;
+      sessionStorage.setItem('shangkeya:autologin', '1');
+    } catch {
+      return; // 存储不可用时不自动登录，避免每次渲染都打一遍登录接口
+    }
+    void handleSubmit(r.username, r.password);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleRegistered = () => {
     // 注册成功已自动写入 token，进入主界面
@@ -134,7 +152,7 @@ export default function LoginPage() {
               />
               记住密码（仅保存在本机，下次打开直接登录）
             </label>
-            <Button className="w-full" onClick={handleSubmit} disabled={busy}>
+            <Button className="w-full" onClick={() => void handleSubmit()} disabled={busy}>
               <LogIn className="mr-1.5 h-4 w-4" /> {busy ? '登录中…' : '登 录'}
             </Button>
             <div className="flex items-center justify-between text-sm">

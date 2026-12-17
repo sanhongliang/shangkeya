@@ -32,6 +32,26 @@ export interface ApiResult<T = unknown> {
   error?: { code: string; message: string };
 }
 
+/** 登录信息（用户名/昵称）存储键：与 token 必须同生共死，否则会出现
+ *  「界面还是登录状态、实际已经没有 token」的僵尸会话——所有请求都返回登录已过期，
+ *  重启软件也不会重新登录（启动逻辑只认 token），表现为怎么登都过期 */
+const AUTH_KEY = `${NS}:auth`;
+
+/** 会话失效广播事件：401 时统一清空 token + 登录信息，并通知界面回到登录页 */
+export const SESSION_EXPIRED_EVENT = 'sk:session-expired';
+
+export function clearSession(notify = true): void {
+  setToken(null);
+  try {
+    localStorage.removeItem(AUTH_KEY);
+  } catch {
+    /* ignore */
+  }
+  if (notify && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+  }
+}
+
 export async function api<T = unknown>(
   path: string,
   opts: { method?: string; body?: unknown; auth?: boolean } = {},
@@ -61,8 +81,11 @@ export async function api<T = unknown>(
   }
   const bodyObj = (data ?? {}) as { error?: { code?: string; message?: string } };
   if (res.status === 401) {
-    // 登录态失效：清 token，前端跳转登录
-    setToken(null);
+    // 登录态失效：token 与登录信息一起清掉并通知界面跳登录（只清 token 会留下僵尸会话：
+    // 界面看着还登录着，实际上每个请求都「登录已过期」，重启也不会重新登录）
+    // 登录接口自己的 401（账号密码错）不能当成会话失效，否则会把刚登录的状态又踢掉
+    const code = bodyObj.error?.code;
+    if (auth && code !== 'BAD_CREDENTIALS') clearSession(true);
   }
   if (!res.ok) {
     return {

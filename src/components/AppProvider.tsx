@@ -6,7 +6,8 @@ import type { IAppData, ICourse, ICourseNode, IStudent } from '@/data/types';
 import { buildSeed } from '@/data/seed';
 import { cloudLogin, loadCloudState, syncCloudState, getLastSyncedSnap, markLastSyncedSnap, snapOfBusiness, mergeCourses, refreshToken } from '@/api/desktop';
 import { backupBusinessData } from '@/api/backup';
-import { getToken, setToken } from '@/api/client';
+import { getToken, setToken, SESSION_EXPIRED_EVENT } from '@/api/client';
+import { toast } from 'sonner';
 
 const NS = 'shangkeya';
 // 课件目录树本地持久化键：文件本体已存 IndexedDB，目录树仅内存 → 不持久化会导致添加的课件重启后丢失
@@ -162,7 +163,13 @@ export default function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      if (!getToken()) return;
+      // 没有 token 就是没有登录态：残留的登录信息必须一并清掉，
+      // 否则界面停在「已登录」却每个请求都登录过期，重启也不会自己重新登录
+      if (!getToken()) {
+        setAuthUser(null);
+        saveAuth(null);
+        return;
+      }
       try {
         const cloud = await loadCloudState();
         if (cancelled) return;
@@ -186,16 +193,33 @@ export default function AppProvider({ children }: { children: ReactNode }) {
         void refreshToken();
         // 登录后/会话恢复后：学员与课程信息备份到本地
         void backupBusinessData(cloud, authUser?.username).catch(() => undefined);
-      } catch {
-        // 加载失败：保留本地状态，登录后重试
-        setToken(null);
-        setAuthUser(null);
-        saveAuth(null);
+      } catch (e) {
+        // 只有登录态真的失效（401）才退出登录；断网/服务临时不可用保留登录态，下次轮询会补上
+        const status = (e as { status?: number })?.status;
+        if (status === 401 || !getToken()) {
+          setToken(null);
+          setAuthUser(null);
+          saveAuth(null);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // 任何请求收到 401（token 过期 / 账号被禁用）→ api 层已清 token，这里同步清登录信息并回登录页。
+  // 保证「重新登录一定从干净状态开始」，不会出现界面已登录却一直提示登录过期的情况。
+  useEffect(() => {
+    const onExpired = () => {
+      setAuthUser((prev) => {
+        if (prev) toast.error('登录已过期，请重新登录');
+        return null;
+      });
+      saveAuth(null);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
   }, []);
 
   // 课件目录树本地持久化（文件本体已在 IndexedDB；目录树仅内存 → 重启后添加的课件丢失）
@@ -272,6 +296,9 @@ export default function AppProvider({ children }: { children: ReactNode }) {
       const user: IAuthUser = { username: r.user!.username, name: r.user!.name ?? r.user!.username };
       setAuthUser(user);
       saveAuth(user);
+      // 登录成功后立刻续期一次：把 token 的有效期从现在起重新计时，
+      // （旧实现登录后要等一分钟才第一次续期，token 一旦过期就再也没机会续上）
+      await refreshToken();
       // 登录后加载云端数据
       try {
         const cloud = await loadCloudState();
@@ -294,8 +321,16 @@ export default function AppProvider({ children }: { children: ReactNode }) {
         setCloudReady(true);
         // 登录后：学员与课程信息备份到本地（不阻塞登录）
         void backupBusinessData(cloud, username).catch(() => undefined);
-      } catch {
-        // 云端加载失败仍放行（本地空数据），后续变更会尝试推送
+      } catch (e) {
+        // 登录本身成功但拉数据 401：说明这个 token 立刻被判失效，必须报错让用户重试，
+        // 不能假装登录成功（旧实现会显示「登录成功」却读不到课表，用户只能反复重登）
+        const status = (e as { status?: number })?.status;
+        if (status === 401 || !getToken()) {
+          setAuthUser(null);
+          saveAuth(null);
+          return { ok: false, message: (e as Error)?.message || '登录状态校验失败，请重新登录' };
+        }
+        // 网络等其他原因：仍放行（本地数据可用），后续轮询会补拉
         setCloudReady(true);
       }
       return { ok: true };
@@ -348,6 +383,9 @@ export default function AppProvider({ children }: { children: ReactNode }) {
       try {
         // 先静默续期：软件开着不关，登录态一直有效，不会 12 小时到期突然掉线
         await refreshToken();
+        // 续期失败且 token 已被清掉（401）：会话已失效，界面由 session-expired 事件带回登录页，
+        // 这里不再继续拉数据（否则只会在后台刷一串 401）
+        if (!getToken()) return;
         // 先推送本地变更（如删除课程/修改信息），再拉云端覆盖——
         // 避免"本地删除尚未上传就被云端旧数据覆盖"导致删除的课程刷新后复活
         if (!syncingRef.current) {

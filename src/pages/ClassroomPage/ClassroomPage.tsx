@@ -242,6 +242,34 @@ function readPageOf(courseKey: string, contentKey: string): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : undefined;
 }
 
+/** 每份课件「最后停留页」的全局记录（按内容 key 或文件名）。
+ *  课程换 key、本机路径与课件 id 互换、从上节课导入时都能落到同一份记录上，
+ *  是各种课程级页码记录都对不上时的最后一道兜底 */
+function lastPageKeyOf(identity: string): string {
+  return `skey_pg_last_${encodeURIComponent(identity)}`;
+}
+
+function readLastPageOf(identity: string): number {
+  if (!identity) return 0;
+  try {
+    const raw = localStorage.getItem(lastPageKeyOf(identity));
+    if (raw === null) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeLastPageOf(identity: string, page: number): void {
+  if (!identity) return;
+  try {
+    localStorage.setItem(lastPageKeyOf(identity), String(Math.max(0, Math.floor(page))));
+  } catch {
+    /* 存储配额不足时忽略 */
+  }
+}
+
 /** 路径 → 本地课件节点的 kind（loadLocalFile 按 kind 决定解析方式） */
 function kindOfPath(p: string): string {
   return p.split('.').pop()?.toLowerCase() ?? '';
@@ -441,6 +469,14 @@ export default function ClassroomPage() {
   const lastBoardRecRef = useRef<LastBoardRec | null>(null);
   // 课件是否正在加载（PDF/TIFF 解析中）：此时 page 还是初值 0，不能拿去落盘，否则会把上次讲到的那一页冲掉
   const loadingBoardRef = useRef(false);
+  /** 待强制的打开页码：从上节课导入 / 重进课堂时先登记目标页码，
+   *  等课件解析完成那一刻由 openPage 直接采用（并就地落盘）。
+   *  不再依赖「导入时写的那条页码记录」与「加载时读记录」的先后顺序——顺序一变就回到第一页 */
+  const pendingPageRef = useRef<{ key: string; page: number } | null>(null);
+  const armPendingPage = (key: string, page: number) => {
+    if (!key || !(page > 0)) return;
+    pendingPageRef.current = { key, page: Math.floor(page) };
+  };
   // 页码落盘所需的「课程 key + 内容 key」快照：推给黑板窗口，让它在翻页时就按同一套键写本机，
 // 不必依赖事件回传到主窗口（回传一旦丢失，主窗口 page 停在 0，保存下来就永远是第一页）
   const pageKeyInfoRef = useRef({ course: cwPersistKey, content: boardContentKey });
@@ -463,8 +499,12 @@ export default function ClassroomPage() {
     if (!key) return;
     // 加载/恢复途中页码仍是初值 0：此时落盘会把「上次讲到第几页」冲成第一页
     if (value === 0 && loadingBoardRef.current) return;
+    // 已经被指定了打开页码的内容：等它真正打开并落到那一页之前，0 不算真实停留位置
+    if (value === 0 && pendingPageRef.current?.key === key) return;
     pageMemRef.current[key] = value;
     writePageOne(cwPersistKey, key, value);
+    // 全局「最后停留页」：跨课程/跨入口兜底，写它不影响任何现有记录的读取
+    writeLastPageOf(key, value);
     persistPages();
   };
   useEffect(() => {
@@ -670,7 +710,10 @@ export default function ClassroomPage() {
     ) {
       return Math.max(Math.floor(last.page), recPage);
     }
-    return recPage;
+    // 全局「最后停留页」兜底：同一份文件换过课堂/换过入口（课件 id 与本机路径互换）也能接上
+    const globalPath = readLastPageOf(key);
+    if (globalPath > 0) return Math.max(globalPath, recPage);
+    return Math.max(readLastPageOf(`name:${baseName(path)}`), recPage);
   };
   /** 云端课件（课件库）的打开页码：先看本节课记忆，没有就接着上节课同一份课件的页码 */
   const pageMemGetCw = (id: string): number => {
@@ -680,7 +723,15 @@ export default function ClassroomPage() {
     const curMap = pageMemGet(id);
     if (curMap > 0) return Math.max(curMap, recPage);
     const v = readPageOf(prevCourseWithFiles?.id ?? 'none', id);
-    return Math.max(typeof v === 'number' && v > 0 ? v : 0, recPage);
+    // 全局兜底：同一份课件此前按本机路径存过页码（文件路径与课件 id 互换）也能接上
+    const globalPage = readLastPageOf(id);
+    const globalByName = readLastPageOf(`name:${baseName(cwFiles.find((f) => f.id === id)?.file?.name ?? '')}`);
+    return Math.max(
+      typeof v === 'number' && v > 0 ? v : 0,
+      recPage,
+      globalPage,
+      globalByName,
+    );
   };
   /** 把页码写进本节课的页码记忆并落盘（打开逻辑只认这份记忆，跨课衔接要先写进来） */
   const pageMemSet = (key: string, value: number) => {
@@ -759,6 +810,8 @@ export default function ClassroomPage() {
     const t = window.setTimeout(() => {
       writeJson(`skey_last_board_${cwPersistKey}`, rec);
       if (cwSelId) localStorage.setItem('skey_last_open_cw', cwSelId);
+      // 全局按文件名记一份最后停留页：同一份课件换课程、换入口（本机路径 ↔ 课件 id）都能接上
+      if (name) writeLastPageOf(`name:${name}`, page);
       // 本机课件：同步「该学员上次打开的本地课件路径 + 位置」及其所属目录/版本/年级/学期
       if (currentOpenPath) {
         const prev = readJson<LocalLastRec>(`skey_local_last_${studentId}`) ?? {};
@@ -867,31 +920,58 @@ export default function ClassroomPage() {
       return;
     }
     const last = lastLocalRec();
+    const prevId = prevCourseWithFiles?.id ?? 'none';
+    const nodeName = (f: ICourseNode) => f.file?.name ?? f.name ?? '';
+    /** 这份课件上次讲到第几页：上节课记录、全局最后停留页、节点上的 lastPage 一起取最大 */
+    const pageOfNode = (f: ICourseNode | null | undefined, path?: string | null) => {
+      const key = path ? `local:${path}` : (f?.id ?? '');
+      const cands = [
+        key ? readPageOf(prevId, key) : undefined,
+        f && !path ? readPageOf(prevId, f.id) : undefined,
+        key ? readLastPageOf(key) : undefined,
+        f ? readLastPageOf(`name:${nodeName(f)}`) : undefined,
+        typeof f?.lastPage === 'number' ? f.lastPage : undefined,
+      ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+      return cands.length ? Math.max(...cands) : 0;
+    };
+    // ① 该学员上次打开的本机课件还记着路径：按原路径直接打开到上次那一页。
+    //   上节课课件表里没有同路径节点（或那份是课件库副本）也照样打开——
+    //   「接着上次讲的」以本机记录为准，不依赖上节课课件表里恰好有同一份
+    if (last?.path && tauriMode) {
+      const same = prevFiles.find((f) => f.file?.path === last.path) ?? null;
+      const sameName = last.name && !same
+        ? prevFiles.find((f) => !f.file?.path && nodeName(f) === last.name) ?? null
+        : null;
+      const path = last.path;
+      const name = same?.name ?? sameName?.name ?? last.name ?? baseName(path);
+      const want = Math.max(
+        pageOfNode(same ?? sameName, path),
+        typeof last.page === 'number' && Number.isFinite(last.page) ? Math.max(0, Math.floor(last.page)) : 0,
+      );
+      // 先登记目标页码（解析完成那一刻生效），再落一份记录，两条路都能接上
+      armPendingPage(`local:${path}`, want);
+      pageMemSet(`local:${path}`, want);
+      addLocalNodeToLesson({ name, path });
+      void loadLocalFile({ name, path, kind: kindOfPath(name) });
+      toast.success(`已接着上次讲到的地方打开：${name}`);
+      return;
+    }
+    // ② 上节课的课件（课件库）：按路径 / 名称 / 第一份的顺序挑一份
     const target =
       (last?.path ? prevFiles.find((f) => f.file?.path === last.path) : undefined) ??
-      (last?.name ? prevFiles.find((f) => f.name === last.name) : undefined) ??
+      (last?.name ? prevFiles.find((f) => nodeName(f) === last.name || f.name === last.name) : undefined) ??
       prevFiles[0];
     if (!target) {
       toast.error('上节课没有可导入的课件');
       return;
     }
-    // 接着上次讲到的那一页：打开逻辑只读「本节课」的页码记忆，所以先把上节课/该学员
-    // 记录的页码写进本节课，再打开（否则会从第一页重开，等于没接上）
     const targetKey = target.file?.path ? `local:${target.file.path}` : target.id;
-    const prevId = prevCourseWithFiles?.id ?? 'none';
-    const fromLast =
-      last && (last.path === target.file?.path || last.name === target.name) ? last.page : undefined;
-    const fromPrev =
-      readPageOf(prevId, targetKey) ??
-      (target.file?.path ? readPageOf(prevId, target.id) : undefined);
-    const want = Math.max(
-      typeof fromLast === 'number' && Number.isFinite(fromLast) ? Math.floor(fromLast) : 0,
-      typeof fromPrev === 'number' && Number.isFinite(fromPrev) ? Math.floor(fromPrev) : 0,
-    );
+    const want = pageOfNode(target, target.file?.path ?? null);
+    armPendingPage(targetKey, want);
     pageMemSet(targetKey, want);
     setPrevSelId(target.id);
     if (target.file?.path) {
-      // 本机目录课件：加入本课并按原路径打开，页码按路径记忆恢复
+      // 本机目录课件：加入本课并按原路径打开
       addLocalNodeToLesson({ name: target.name, path: target.file.path });
       void loadLocalFile({
         name: target.name,
@@ -920,6 +1000,17 @@ export default function ClassroomPage() {
     if (!['tiff', 'tif', 'pdf', 'png', 'jpg', 'jpeg'].includes(ext)) return;
     setTiffLoading(true);
     setCurrentOpenPath(node.path);
+    // 打开页码：有指定页码（从上节课导入）就直接用并落盘，否则按记录恢复
+    const openLocalPage = () => {
+      const key = `local:${node.path}`;
+      const pend = pendingPageRef.current;
+      if (pend && pend.key === key) {
+        pendingPageRef.current = null;
+        pageCommit(key, pend.page);
+        return pend.page;
+      }
+      return pageMemGetLocal(node.path);
+    };
     try {
       // 大文件用 fs 插件二进制读取（invoke 的 JSON 数组传输 9MB 会卡死）
       const { readFile } = await import('@tauri-apps/plugin-fs');
@@ -932,7 +1023,7 @@ export default function ClassroomPage() {
         if (deferred.frames[0]) setTiffAspect(deferred.frames[0].width / deferred.frames[0].height);
         setTiffPageUrl(null);
         setPdfForId(TIFF_IMPORT_ID);
-        setPage(pageMemGetLocal(node.path));
+        setPage(openLocalPage());
         // 跳过课件首页（设置项开启）：首页不是问题页 → 直接跳过，不做文字识别
         if (
           data.settings.skipCoursewareHome &&
@@ -949,14 +1040,14 @@ export default function ClassroomPage() {
         const imgs = await pdfToImages(new Blob([buf], { type: 'application/pdf' }));
         setPdfImages(imgs);
         setPdfForId(TIFF_IMPORT_ID);
-        setPage(pageMemGetLocal(node.path));
+        setPage(openLocalPage());
         toast.success(`已加载 PDF 共 ${imgs.length} 页`);
       } else {
         const blob = new Blob([buf]);
         const url = URL.createObjectURL(blob);
         setPdfImages([url]);
         setPdfForId(TIFF_IMPORT_ID);
-        setPage(pageMemGetLocal(node.path));
+        setPage(openLocalPage());
         toast.success('已加载图片课件');
       }
     } catch (e) {
@@ -1241,6 +1332,8 @@ export default function ClassroomPage() {
             file: { name, size: 0, mime: mimeForFile(name), path },
           });
           setLocalLessonIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+          // 登记目标页码：解析完成那一刻直接落到上次那一页（不依赖其他页码记录是否对得上）
+          armPendingPage(`local:${path}`, last.page ?? 0);
           void loadLocalFile({ name, path, kind: kindOfPath(name) });
           toast.success(`已接着上次讲到的地方打开：${name}`);
         } catch {
@@ -1262,6 +1355,7 @@ export default function ClassroomPage() {
         file: { name, size: 0, mime: mimeForFile(name), path: rec.path },
       });
       setLocalLessonIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      armPendingPage(`local:${rec.path}`, rec.page ?? 0);
       void loadLocalFile({ name, path: rec.path, kind: kindOfPath(name) });
       return;
     }
@@ -1277,6 +1371,7 @@ export default function ClassroomPage() {
       return;
     }
     boardRestoredRef.current = true;
+    armPendingPage(rec.id, rec.page ?? 0);
     setCwSelId(rec.id);
   }, [lessonFiles, cwPersistKey, tauriMode]);
 
@@ -1380,13 +1475,23 @@ export default function ClassroomPage() {
       if (!selPath) setPdfForId(null);
     }
     const openPage = () => {
+      const contentKey = selPath ? `local:${selPath}` : (sel?.id ?? '');
+      // 有指定页码（从上节课导入 / 重进课堂恢复）：解析完成这一刻直接把页码打上去并就地落盘，
+      // 不再看各条记录读到什么——这是「导入后还停在第 1 页」的最终保证
+      const pend = pendingPageRef.current;
+      if (pend && pend.key === contentKey) {
+        pendingPageRef.current = null;
+        pageCommit(contentKey, pend.page);
+        return pend.page;
+      }
       // 课件节点上随课程一起保存的停留页优先参与比较：这条链跟「课件列表」同源，
       // 重进课堂点开同一份课件时即使本机页码键没对上，也能接着上次那一页
       const nodePage = typeof sel?.lastPage === 'number' && Number.isFinite(sel.lastPage)
         ? Math.max(0, Math.floor(sel.lastPage))
         : 0;
       const byKey = selPath ? pageMemGetLocal(selPath) : pageMemGetCw(sel?.id ?? '');
-      return Math.max(byKey, nodePage);
+      const byName = readLastPageOf(`name:${baseName(sel?.file?.name ?? sel?.name ?? '')}`);
+      return Math.max(byKey, nodePage, byName);
     };
     if (sel?.file) {
       // 本机文件（带 path）：与「本机目录」里直接点开同一份文件共用同一个板书 key（local:路径），

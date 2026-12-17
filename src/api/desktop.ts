@@ -102,7 +102,11 @@ export async function refreshToken(): Promise<boolean> {
 /** 拉取云端业务状态（组装 IAppData 业务块；courseware 由本地提供） */
 export async function loadCloudState(): Promise<Partial<IAppData>> {
   const r = await api<Partial<IAppData>>('/api/desktop/state');
-  if (!r.ok) throw new Error(r.error?.message ?? '加载云端数据失败');
+  if (!r.ok) {
+    const e = new Error(r.error?.message ?? '加载云端数据失败') as Error & { status?: number };
+    e.status = r.status; // 401 是登录态失效，网络错误/500 不能当成掉线（否则一断网就被踢回登录页）
+    throw e;
+  }
   return r.data;
 }
 
