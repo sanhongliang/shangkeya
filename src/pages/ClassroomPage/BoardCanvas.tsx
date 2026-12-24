@@ -2976,17 +2976,20 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
                 课件背景、笔迹、文字框、渗透框一起转，坐标体系不变 */}
             <div
               className="relative"
-              style={{
-                position: 'absolute',
-                left: '50%',
-                top: '50%',
-                width: pageW,
-                height: pageH,
-                transform: rot
-                  ? `translate(-50%, -50%) rotate(${rot}deg)`
-                  : 'translate(-50%, -50%)',
-                transformOrigin: 'center center',
-              }}
+              style={
+                rot
+                  ? {
+                      position: 'absolute',
+                      left: '50%',
+                      top: '50%',
+                      width: pageW,
+                      height: pageH,
+                      transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+                      transformOrigin: 'center center',
+                    }
+                  : // 不旋转时保持原来的布局方式（普通块级层），避免半像素偏移把画布画糊
+                    { width: pageW, height: pageH }
+              }
             >
               <canvas
                 ref={canvasRef}
