@@ -44,6 +44,7 @@ import { courseLabel } from '@/data/course-label';
 import type { ICourseNode, ISettings } from '@/data/types';
 import {
   deleteCoursewareFile,
+  describeCoursewareSaveError,
   getCoursewareFile,
   isAudio,
   isHtml,
@@ -481,6 +482,24 @@ export default function ClassroomPage() {
 // 不必依赖事件回传到主窗口（回传一旦丢失，主窗口 page 停在 0，保存下来就永远是第一页）
   const pageKeyInfoRef = useRef({ course: cwPersistKey, content: boardContentKey });
   pageKeyInfoRef.current = { course: cwPersistKey, content: boardContentKey };
+
+  // ── 课件旋转（0/90/180/270，顺时针）──
+  // 只旋转显示方向（课件背景 + 板书一起转），笔迹坐标体系不变，转回 0° 完全复原。
+  // 按「课程 + 内容」各记一份：同一份竖版扫描件转一次，重进课堂/切回该课件自动恢复。
+  const rotKeyOf = (content: string) => `skey_rot_${cwPersistKey}__${encodeURIComponent(content)}`;
+  const [boardRot, setBoardRot] = useState(0);
+  // 切换课件/内容：读回该内容上次的旋转角（没有记录按 0°）
+  useEffect(() => {
+    let v = 0;
+    try {
+      const n = Number(localStorage.getItem(rotKeyOf(boardContentKey)));
+      if (n === 90 || n === 180 || n === 270) v = n;
+    } catch {
+      v = 0;
+    }
+    setBoardRot(v);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cwPersistKey, boardContentKey]);
   /** 整份页码表落盘（旧格式兼容：跨课回退、旧版本仍按这张表读）。
    *  写之前先合一次磁盘，避免另一个窗口刚写的其他内容被本窗口的旧快照覆盖 */
   const persistPages = () => {
@@ -2029,6 +2048,7 @@ export default function ClassroomPage() {
         setAddCwOpen(false);
         setPickedFile(null);
         pickedFilePromiseRef.current = null;
+        pickedPathRef.current = null;
       });
     } catch (e) {
       addcwWinRef.current = null;
@@ -2118,6 +2138,7 @@ export default function ClassroomPage() {
         setAddCwOpen(false);
         setPickedFile(null);
         pickedFilePromiseRef.current = null;
+        pickedPathRef.current = null;
         void addcwWinRef.current?.close().catch(() => undefined);
       }),
     );
@@ -2203,6 +2224,13 @@ export default function ClassroomPage() {
     };
   }, [bgImage, data.settings.boardAspectMode]);
 
+  // 课件旋转 90°/270°：「看到的」长宽比反过来 —— 动态比例（跟随课件）模式下黑板窗口/容器一起转，
+  // 竖版扫描件转成横版后不会被塞回竖窗口里只占中间一小块
+  const cwRotatedAspect =
+    cwImgSize && (boardRot === 90 || boardRot === 270)
+      ? cwImgSize.h / cwImgSize.w
+      : null;
+
   const bcStateRef = useRef({
     tool,
     color,
@@ -2226,6 +2254,7 @@ export default function ClassroomPage() {
     activeImages,
     page,
     zoom: boardZoom,
+    rotate: boardRot,
     penetrateNextUrl,
   });
   useEffect(() => {
@@ -2246,7 +2275,7 @@ export default function ClassroomPage() {
       boardAspect:
         mode === 'followCw'
           ? hasCwImg
-            ? cwImgSize!.w / cwImgSize!.h
+            ? cwRotatedAspect ?? cwImgSize!.w / cwImgSize!.h
             : 878 / 494
           : boardAspectFromSettings(data.settings),
       boardAspectFree: mode === 'followCw' ? !hasCwImg : mode === 'free',
@@ -2259,9 +2288,10 @@ export default function ClassroomPage() {
       activeImages,
       page,
       zoom: boardZoom,
+      rotate: boardRot,
       penetrateNextUrl,
     };
-  }, [tool, color, penSize, lineStyle, fontFamily, textSize, tiffAspect, timerText, data.settings.boardStyle, data.settings.customBoardImage, data.settings.boardAspectMode, data.settings.freeBoardAspectW, data.settings.freeBoardAspectH, data.settings.hideQuestionInfo, data.settings.hideQuestionTimeRegion, pdfForId, cwSelId, bgImage, cwImgSize, isTiffMode, tiffPages, activeImages, page, boardZoom, penetrateNextUrl]);
+  }, [tool, color, penSize, lineStyle, fontFamily, textSize, tiffAspect, timerText, data.settings.boardStyle, data.settings.customBoardImage, data.settings.boardAspectMode, data.settings.freeBoardAspectW, data.settings.freeBoardAspectH, data.settings.hideQuestionInfo, data.settings.hideQuestionTimeRegion, pdfForId, cwSelId, bgImage, cwImgSize, isTiffMode, tiffPages, activeImages, page, boardZoom, boardRot, penetrateNextUrl]);
 
   // 向黑板窗口发送事件：统一走 Rust 端分发。
   // 前端 emitTo 到 owned 子窗口（黑板）偶发丢失（实测撤销/清空事件收不到），Rust 端 w.emit 可靠
@@ -2298,6 +2328,7 @@ export default function ClassroomPage() {
       timerText: s.timerText,
       pageCount,
       isTiffMode: s.isTiffMode,
+      rotate: s.rotate,
       penetrateNextUrl: s.penetrateNextUrl,
       persistKey: `${cwPersistKey}_${boardContentKey}`,
       pageCourse: pageKeyInfoRef.current.course,
@@ -2317,6 +2348,7 @@ export default function ClassroomPage() {
       boardAspect: s.boardAspect,
       boardAspectFree: s.boardAspectFree,
       timerText: s.timerText,
+      rotate: s.rotate,
       penetrateNextUrl: s.penetrateNextUrl,
       persistKey: `${cwPersistKey}_${boardContentKey}`,
       pageCourse: pageKeyInfoRef.current.course,
@@ -2327,6 +2359,7 @@ export default function ClassroomPage() {
     sendToBoard('bc:pageCount', pageCount);
     sendToBoard('bc:page', s.page);
     sendToBoard('bc:zoom', s.zoom);
+    sendToBoard('bc:rot', s.rotate);
   }, [sendToBoard]);
 
   const createBoardWindow = useCallback(async () => {
@@ -2563,14 +2596,14 @@ export default function ClassroomPage() {
       boardAspect:
         mode === 'followCw'
           ? hasCwImg
-            ? cwImgSize!.w / cwImgSize!.h
+            ? cwRotatedAspect ?? cwImgSize!.w / cwImgSize!.h
             : 878 / 494
           : boardAspectFromSettings(data.settings),
       boardAspectFree: mode === 'followCw' ? !hasCwImg : mode === 'free',
       timerText,
       penetrateNextUrl,
     });
-  }, [tauriMode, boardWinOk, sendToBoard, tool, color, penSize, lineStyle, fontFamily, textSize, tiffAspect, timerText, data.settings.boardStyle, data.settings.hideQuestionInfo, data.settings.hideQuestionTimeRegion, data.settings.boardAspectMode, data.settings.freeBoardAspectW, data.settings.freeBoardAspectH, bgImage, cwImgSize, penetrateNextUrl]);
+  }, [tauriMode, boardWinOk, sendToBoard, tool, color, penSize, lineStyle, fontFamily, textSize, tiffAspect, timerText, data.settings.boardStyle, data.settings.hideQuestionInfo, data.settings.hideQuestionTimeRegion, data.settings.boardAspectMode, data.settings.freeBoardAspectW, data.settings.freeBoardAspectH, bgImage, cwImgSize, cwRotatedAspect, penetrateNextUrl]);
 
   // 课件切换 → 重置共享窗口画布（同时更新板书持久化 key：不同课件/黑板/图片各自一份笔迹）
   useEffect(() => {
@@ -2611,6 +2644,28 @@ export default function ClassroomPage() {
     },
     [sendToBoard],
   );
+
+  // 课件旋转：控制栏按钮一次顺时针 90°，按「课程 + 内容」落盘，并推给黑板窗口
+  const pushBoardRot = useCallback(
+    (next: number) => {
+      const n = ((Math.round(next) % 360) + 360) % 360;
+      const v = n === 90 || n === 180 || n === 270 ? n : 0;
+      setBoardRot(v);
+      try {
+        localStorage.setItem(rotKeyOf(boardContentKey), String(v));
+      } catch {
+        /* 本机存储不可用时忽略：本次课堂内仍生效 */
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cwPersistKey, boardContentKey],
+  );
+
+  // 旋转角变化（含切换内容读回上次角度）→ 同步黑板窗口；窗口刚建好时由 bc:init 带全量
+  useEffect(() => {
+    if (!tauriMode || !boardWinOk) return;
+    sendToBoard('bc:rot', boardRot);
+  }, [tauriMode, boardWinOk, sendToBoard, boardRot]);
 
   // 课堂窗口关闭联动：不注册任何关闭事件处理器（注册后 Tauri 关闭流程会被挂起，课堂关不掉）。
   // 改为极速心跳：课堂窗口每 100ms 广播位置，黑板窗口 300ms 收不到即自行关闭 → 视觉上同时关闭。
@@ -2906,6 +2961,9 @@ export default function ClassroomPage() {
 
   // 选择文件后的字节读取 Promise：立即显示文件名、字节后台读取，添加时等待完成
   const pickedFilePromiseRef = useRef<Promise<File | null> | null>(null);
+  // 原生对话框选到的原始绝对路径：本机课件库（IndexedDB）写不进去时改用它——
+  // 课件按 path 直读磁盘，与「把文件拖进课件列表」同一条链路，课件照样能打开
+  const pickedPathRef = useRef<string | null>(null);
   // 防重入：文件对话框已打开时忽略重复触发（避免同时打开多个对话框、最终重复添加课件）
   const pickingRef = useRef(false);
 
@@ -3030,6 +3088,7 @@ export default function ClassroomPage() {
   const handleCwFilePicked = async (f: File | null) => {
     if (!f) return;
     pickedFilePromiseRef.current = null;
+    pickedPathRef.current = null;
     if (tauriMode && /\.(ppt|pptx|doc|docx)$/i.test(f.name)) {
       setPptConverting(true);
       void emitSafe('addcw:state', { converting: true });
@@ -3110,6 +3169,8 @@ export default function ClassroomPage() {
       // 大文件经 IPC 传输较慢，不阻塞文件名显示；点「添加」时若尚未读完则等待完成
       const name = sel.split(/[\\/]/).pop() || '课件';
       const mime = mimeForFile(name);
+      // 记住原始路径：本机课件库写不进去时按它直读磁盘（回退用）
+      pickedPathRef.current = sel;
       setNewName(name.replace(/\.[^.]+$/, ''));
       void emitSafe('addcw:state', { converting: false, pickedName: name });
       const p = invoke<number[]>('read_courseware_file', { path: sel })
@@ -3211,9 +3272,18 @@ export default function ClassroomPage() {
     if (fileObj) {
       try {
         await saveCoursewareFile(file.id, fileObj);
-      } catch {
-        toast.error('课件文件保存失败');
-        return;
+      } catch (e) {
+        // 本机课件库（IndexedDB）写不进去：能拿到原始绝对路径就直接按路径引用磁盘原文件
+        // （与「把文件拖进课件列表」同一条直读链路，课件照常能打开）；拿不到路径才报错，
+        // 且按真实原因分派文案（空间不足 / 无权限被策略禁止 / 课件库损坏 / 未知）
+        const origPath = pickedPathRef.current;
+        if (origPath && file.file) {
+          file.file = { ...file.file, path: origPath };
+          toast.info('本机课件库写入失败，已改为直接引用原文件，课件可正常打开');
+        } else {
+          toast.error(describeCoursewareSaveError(e).message);
+          return;
+        }
       }
     }
     setData((prev) => ({
@@ -3234,6 +3304,7 @@ export default function ClassroomPage() {
     }));
     setNewName('');
     setPickedFile(null);
+    pickedPathRef.current = null;
     setAddCwOpen(false);
     setAddedCwIds((prev) => [...prev, file.id]);
     toast.success('课件已添加');
@@ -3512,6 +3583,17 @@ export default function ClassroomPage() {
                       +
                     </button>
                   </div>
+                  {/* 旋转：紧挨缩放百分比，每次顺时针 90°（0→90→180→270→0）；
+                      只转显示方向，课件与板书一起转，按课件记住 */}
+                  <button
+                    type="button"
+                    className="rounded border px-2 py-0.5 hover:bg-muted disabled:opacity-40"
+                    title="顺时针旋转 90°（转的是显示方向，板书跟着转）"
+                    disabled={!bgImage}
+                    onClick={() => pushBoardRot(boardRot + 90)}
+                  >
+                    旋转 {boardRot}°
+                  </button>
                 </div>
               </div>
             </div>
@@ -3533,7 +3615,7 @@ export default function ClassroomPage() {
               boardAspect={
                 data.settings.boardAspectMode === 'followCw'
                   ? bgImage && cwImgSize
-                    ? cwImgSize.w / cwImgSize.h
+                    ? (cwRotatedAspect ?? cwImgSize.w / cwImgSize.h)
                     : 878 / 494
                   : boardAspectFromSettings(data.settings)
               }
@@ -3553,6 +3635,8 @@ export default function ClassroomPage() {
                       : PAGE_COUNT
               }
               bgImage={bgImage}
+              rotate={boardRot}
+              onRotate={(n) => pushBoardRot(n)}
               penetrateNextUrl={
                 isTiffMode && tiffPages && tiffPages.length > 1 ? penetrateNextUrl : null
               }
@@ -4140,7 +4224,10 @@ export default function ClassroomPage() {
         open={addCwOpen}
         onOpenChange={(v) => {
           setAddCwOpen(v);
-          if (!v) setPickedFile(null);
+          if (!v) {
+            setPickedFile(null);
+            pickedPathRef.current = null;
+          }
         }}
       >
         <DialogContent className="sm:max-w-[380px]">

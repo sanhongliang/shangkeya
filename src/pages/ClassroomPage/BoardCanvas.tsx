@@ -78,6 +78,11 @@ export interface BoardCanvasProps {
   /** 板书持久化 key：同一课件/黑板/图片切回来时，笔迹仍在（切走前自动写入本机，重新挂载时读回）。
    *  为空则不持久化（独立黑板窗口等不需要的场景） */
   persistKey?: string;
+  /** 课件旋转角度（0/90/180/270，顺时针）：只把「课件 + 板书」整体转个方向显示，
+   *  笔迹/文字坐标仍是原来的页面坐标，转回 0° 完全复原 */
+  rotate?: number;
+  /** 旋转按钮回调（内部控制栏点击）：由父窗口统一持有角度（便于按课件持久化并推送到黑板窗口） */
+  onRotate?: (next: number) => void;
 }
 
 const PAGE_COUNT = 10;
@@ -925,6 +930,8 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
     onClear,
     overlayMode = false,
     persistKey,
+    rotate,
+    onRotate,
   }: BoardCanvasProps,
   ref,
 ) {
@@ -1073,6 +1080,20 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
       : fitContainer
         ? boardH
         : Math.max(1, size.h);
+  // 旋转（0/90/180/270，顺时针）：画布内容仍按页面原坐标绘制（笔迹/文字/形状坐标一个都不用改），
+  // 由「画布定位层」整体 rotate 呈现；90°/270° 长宽互换，外层占地尺寸同步交换，
+  // 转回 0° 即完全复原（旋转只是显示方向，不动任何已保存数据）。
+  const rotRaw = (((rotate ?? 0) % 360) + 360) % 360;
+  const rot = hasBg && (rotRaw === 90 || rotRaw === 180 || rotRaw === 270) ? rotRaw : 0;
+  const rotSwap = rot === 90 || rot === 270;
+  // 未旋转页面（= 画布逻辑）尺寸 / 旋转后的占地尺寸
+  const pageW = contentW;
+  const pageH = contentH;
+  const footW = rotSwap ? pageH : pageW;
+  const footH = rotSwap ? pageW : pageH;
+  // 供「宽度填满」重算的 effect 读取最新旋转状态（闭包里会拿到旧值）
+  const rotSwapRef = useRef(false);
+  rotSwapRef.current = rotSwap;
   // 文字/坐标基准 = 画布本身（课件拉伸铺满画布，无 contain 偏移）
   const imgW = contentW;
   const imgH = contentH;
@@ -1080,8 +1101,8 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
   const imgDy = 0;
   // 画布容器（canvas 外层固定区）：浏览器模式（fitContainer）有课件时 = 878:494 容器固定（boardW×boardH，比例任何条件下不变），
   // canvas 在容器内水平填充（宽=boardW）、高度按图片比例可超容器 → 容器自身纵向滚动查看；其余情况 = 画布本身
-  const boxW = overlayMode ? contentW : hasBg && fitContainer ? boardW : contentW;
-  const boxH = overlayMode ? contentH : hasBg && fitContainer ? boardH : contentH;
+  const boxW = overlayMode ? footW : hasBg && fitContainer ? boardW : footW;
+  const boxH = overlayMode ? footH : hasBg && fitContainer ? boardH : footH;
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -1505,7 +1526,9 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
         if (cw > 0) {
           // 课堂容器（fitContainer）与独立窗口一致的加载方式：zoom = 容器/窗口宽 ÷ 图片宽（水平 100% 填充），
           // 取消倍数限制：小尺寸图片放大填满、大尺寸图片正确缩小，高度按比例可超容器 → 纵向滚动条查看
-          const z = cw / (img.naturalWidth || 1);
+          // 旋转 90°/270° 时「看到的宽度」= 图片原始高，填满基准随之换算
+          const effW = rotSwapRef.current ? img.naturalHeight || 1 : img.naturalWidth || 1;
+          const z = cw / effW;
           fillZoomRef.current = z;
           setZoom(z);
           onZoomSync?.(z, z);
@@ -1532,16 +1555,18 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
       // 容器可用宽：fitContainer（课堂）= 黑板容器宽 boardW；独立黑板窗口保持窗口全宽
       const cw = fitContainer ? boardW : Math.max(1, el.clientWidth);
       if (!cw || cw <= 0) return;
+      // 旋转 90°/270°：看到的宽度 = 图片原始高
+      const effW = rotSwapRef.current ? bgSize.h || 1 : bgSize.w || 1;
       if (!fillZoomRef.current) {
         // 补初始化：首次容器就绪时按宽度填满（覆盖 bgImage 加载时容器尚未就绪的情况）
-        const z = cw / bgSize.w;
+        const z = cw / effW;
         fillZoomRef.current = z;
         setZoom(z);
         onZoomSync?.(z, z);
         return;
       }
       const prevFill = fillZoomRef.current;
-      const newFill = cw / bgSize.w;
+      const newFill = cw / effW;
       fillZoomRef.current = newFill;
       // 用户未手动缩放（zoom 仍等于旧填满值）或内容宽度已超新容器 → 按新宽度填满/收敛
       if (Math.abs(zoom - prevFill) < 1e-6 || zoom > newFill) {
@@ -1554,6 +1579,21 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bgImage, bgSize, boardW]);
 
+  // 旋转切换 → 按「旋转后看到的宽度」重新算 100% 基准并填满容器：
+  // 竖页转横页后沿用旧缩放会把内容撑出容器被裁掉；重算后控制栏仍显示 100%
+  useEffect(() => {
+    if (!bgSize) return;
+    const el = wrapRef.current;
+    const cw = fitContainer ? boardW : el ? Math.max(1, el.clientWidth) : 0;
+    if (!cw) return;
+    const effW = rotSwap ? bgSize.h || 1 : bgSize.w || 1;
+    const z = cw / effW;
+    fillZoomRef.current = z;
+    setZoom(z);
+    onZoomSync?.(z, z);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rot]);
+
   useEffect(() => {
     redraw();
   }, [redraw]);
@@ -1564,10 +1604,26 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
   }, [currentPage]);
 
   const toNorm = (e: React.PointerEvent) => {
-    const rect = canvasRef.current!.getBoundingClientRect();
+    const cv = canvasRef.current!;
+    const rect = cv.getBoundingClientRect();
+    // 旋转后 canvas 外接框是「转过的」尺寸：先把指针按 -rot 反旋回页面坐标再归一化，
+    // rot=0 时与原来的 (clientX-left)/width 完全等价
+    const lw = Math.max(1, cv.width / dpr);
+    const lh = Math.max(1, cv.height / dpr);
+    let px = e.clientX - (rect.left + rect.width / 2);
+    let py = e.clientY - (rect.top + rect.height / 2);
+    if (rot) {
+      const t = (-rot * Math.PI) / 180;
+      const cos = Math.cos(t);
+      const sin = Math.sin(t);
+      const nx = px * cos - py * sin;
+      const ny = px * sin + py * cos;
+      px = nx;
+      py = ny;
+    }
     return {
-      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
-      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+      x: Math.min(1, Math.max(0, px / lw + 0.5)),
+      y: Math.min(1, Math.max(0, py / lh + 0.5)),
     };
   };
 
@@ -2914,7 +2970,24 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
             {/* 画布定位层 = canvas 尺寸：浏览器模式在固定 878:494 容器内水平垂直居中（缩放后小于容器时图片居中显示）；
                 超出容器时 auto margin 归零 → 顶部对齐、底部由容器纵向滚动查看（内容/文字/光标相对此层定位）；
                 独立黑板窗口（fitContainer=false）无容器——此层即画布本身，直接填满窗口 */}
-            <div className="relative m-auto" style={{ width: contentW, height: contentH }}>
+            {/* 占地层 = 旋转后的外接尺寸（0°/180° 等于页面本身，90°/270° 长宽互换） */}
+            <div className="relative m-auto" style={{ width: footW, height: footH }}>
+            {/* 画布定位层（页面原坐标 = 未旋转尺寸）：旋转只作用在这一层，
+                课件背景、笔迹、文字框、渗透框一起转，坐标体系不变 */}
+            <div
+              className="relative"
+              style={{
+                position: 'absolute',
+                left: '50%',
+                top: '50%',
+                width: pageW,
+                height: pageH,
+                transform: rot
+                  ? `translate(-50%, -50%) rotate(${rot}deg)`
+                  : 'translate(-50%, -50%)',
+                transformOrigin: 'center center',
+              }}
+            >
               <canvas
                 ref={canvasRef}
                 width={Math.round(contentW * dpr)}
@@ -3104,6 +3177,7 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
               onChange={onPickImage}
             />
             </div>
+            </div>
           </div>
         </div>
       </div>
@@ -3191,6 +3265,16 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
                 </button>
               </div>
             )}
+            {/* 旋转：与缩放同一排，每次顺时针 90°（0→90→180→270→0）；无课件时禁用 */}
+            <button
+              type="button"
+              className="rounded border px-2 py-0.5 hover:bg-muted disabled:opacity-40"
+              title="顺时针旋转 90°（只转显示方向，板书跟着转）"
+              disabled={!hasBg || !onRotate}
+              onClick={() => onRotate?.((rot + 90) % 360)}
+            >
+              旋转 {rot}°
+            </button>
             {onToggleShare && (
               <button
                 type="button"

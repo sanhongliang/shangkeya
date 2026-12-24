@@ -36,6 +36,56 @@ export async function saveCoursewareFile(id: string, blob: Blob): Promise<void> 
   });
 }
 
+/** 课件文件保存失败的真实原因（按异常类型分派，避免一律「保存失败」看不出问题） */
+export interface CoursewareSaveFailure {
+  /** quota=空间/配额不足；denied=被系统策略或权限禁止；broken=本机课件库损坏；unknown=未知 */
+  reason: 'quota' | 'denied' | 'broken' | 'unknown';
+  /** 直接给老师看的文案 */
+  message: string;
+  /** 原始错误信息（排查用） */
+  detail: string;
+}
+
+/** 把 IndexedDB 写入异常翻译成可操作的原因：空间不足 / 无权限 / 存储被禁用 / 课件库损坏 */
+export function describeCoursewareSaveError(e: unknown): CoursewareSaveFailure {
+  const name = (e as { name?: string } | null)?.name ?? '';
+  const detail = (e as { message?: string } | null)?.message ?? String(e ?? '');
+  if (name === 'QuotaExceededError') {
+    return {
+      reason: 'quota',
+      message: '本机存储空间不足，课件没保存成功：请清理磁盘空间（尤其系统盘）后重试',
+      detail,
+    };
+  }
+  if (name === 'SecurityError' || name === 'NotAllowedError') {
+    return {
+      reason: 'denied',
+      message:
+        '本机课件库被系统策略或安全软件禁止写入：请把上课鸭安装目录加入安全软件白名单，或换用「拖进课件列表」添加',
+      detail,
+    };
+  }
+  if (
+    name === 'InvalidStateError' ||
+    name === 'UnknownError' ||
+    name === 'AbortError' ||
+    name === 'VersionError' ||
+    /database|indexeddb|storage|corrupt|invalid/i.test(detail)
+  ) {
+    return {
+      reason: 'broken',
+      message:
+        '本机课件库已损坏，课件没保存成功：请重启上课鸭后重试；仍失败请删除安装目录下 app-data\\EBWebView 再重启',
+      detail,
+    };
+  }
+  return {
+    reason: 'unknown',
+    message: `课件文件保存失败：${detail || name || '未知错误'}`,
+    detail,
+  };
+}
+
 /** 读取课件文件本体；不存在返回 null */
 export async function getCoursewareFile(id: string): Promise<Blob | null> {
   const db = await openDB();

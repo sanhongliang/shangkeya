@@ -30,6 +30,15 @@ interface BcInit {
    *  翻页时本窗口直接按它写本机，不依赖翻页事件回传到课堂窗口 */
   pageCourse?: string;
   pageContent?: string;
+  /** 课件旋转角度（0/90/180/270，顺时针）：只转显示方向，笔迹坐标不变 */
+  rotate?: number;
+}
+
+/** 旋转角归一化：只认 0/90/180/270，其余按 0° 处理 */
+function normRot(v: unknown): number {
+  const n = Number(v);
+  const m = ((Math.round(Number.isFinite(n) ? n : 0) % 360) + 360) % 360;
+  return m === 90 || m === 180 || m === 270 ? m : 0;
 }
 
 /**
@@ -59,6 +68,8 @@ export default function BlackboardCanvasPage() {
   // 本窗口是否已经因用户翻页写过页码（没翻过就别补写，免得把初值 0 写进去）
   const pageTouchedRef = useRef(false);
   const [zoomSync, setZoomSync] = useState<number | null>(null);
+  // 课件旋转角（主窗口推送；只转显示方向，不影响笔迹坐标）
+  const [rotSync, setRotSync] = useState(0);
   // 视频/音频课件播放信息（课堂窗口经 bc:media 推送，黑板窗口 overlay 播放）
   const [media, setMedia] = useState<MediaInfo | null>(null);
   // HTML 网页课件（课堂窗口经 bc:html 推送，黑板窗口 overlay 显示）
@@ -89,6 +100,7 @@ export default function BlackboardCanvasPage() {
         }
         freeRef.current = p.boardAspectFree === true;
         if (p.penetrateNextUrl !== undefined) setPenetrateNextUrl(p.penetrateNextUrl);
+        if (p.rotate !== undefined) setRotSync(normRot(p.rotate));
       }),
     );
     regs.push(
@@ -107,6 +119,7 @@ export default function BlackboardCanvasPage() {
         }
         freeRef.current = payload.boardAspectFree === true;
         if (payload.penetrateNextUrl !== undefined) setPenetrateNextUrl(payload.penetrateNextUrl);
+        if (payload.rotate !== undefined) setRotSync(normRot(payload.rotate));
       }),
     );
     regs.push(listen('bc:image', (e) => setBgImage(e.payload as string | null)));
@@ -137,6 +150,8 @@ export default function BlackboardCanvasPage() {
     );
     regs.push(listen('bc:resetKey', (e) => setKey(String(e.payload))));
     regs.push(listen('bc:zoom', (e) => setZoomSync(Number(e.payload) || 1)));
+    // 课件旋转（只转显示方向；主窗口控制栏旋转按钮推送）
+    regs.push(listen('bc:rot', (e) => setRotSync(normRot(e.payload))));
     // 视频/音频课件播放：课堂窗口推送媒体信息（url/kind/name），null 表示关闭
     regs.push(
       listen('bc:media', (e) => {
@@ -401,6 +416,7 @@ export default function BlackboardCanvasPage() {
         currentPage={page}
         pageCount={pageCount}
         bgImage={bgImage}
+        rotate={rotSync}
         penetrateNextUrl={penetrateNextUrl}
         onPageChange={onPageChange}
         onClear={() => undefined}
