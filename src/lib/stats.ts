@@ -1,6 +1,37 @@
-// EXPORTS: formatDuration, formatMoney, computeRangeStats, effectivePrice, IRangeStats
-import type { ICourse, IStudent } from '@/data/types';
+// EXPORTS: formatDuration, formatMoney, computeRangeStats, effectivePrice, studentHoursStats, IRangeStats
+import type { IAppData, ICourse, IStudent } from '@/data/types';
 import { inRange } from './dates';
+
+/** 学员课时统计：累计充值 / 已上课时 / 剩余课时 */
+export interface IStudentHours {
+  recharge: number;
+  used: number;
+  /** 剩余课时，允许负数：课时用超了又没续费 = 欠课时，压到 0 就看不出来了 */
+  remaining: number;
+}
+
+/**
+ * 由充值记录 + 已上课程动态算课时：剩余 = 买到的课时 − 已上课时。
+ * 买到的课时 = ⌊累计充值 ÷ 课时单价⌋（单价 0 时按 0 算）。
+ * 剩余为负说明课时用超了还没续费，原样返回负数。
+ */
+export function studentHoursStats(student: IStudent | null, data: IAppData): IStudentHours {
+  if (!student) return { recharge: 0, used: 0, remaining: 0 };
+  const recharge = data.recharges
+    .filter((r) => r.studentId === student.id)
+    .reduce((sum, r) => sum + r.amount, 0);
+  const used =
+    Math.round(
+      (data.courses
+        .filter((c) => c.studentId === student.id && c.done)
+        .reduce((sum, c) => sum + c.durationMin, 0) /
+        60) *
+        10,
+    ) / 10;
+  const bought = student.price > 0 ? Math.floor(recharge / student.price) : 0;
+  const remaining = Math.round((bought - used) * 10) / 10;
+  return { recharge, used, remaining };
+}
 
 export interface IRangeStats {
   plannedHours: number;

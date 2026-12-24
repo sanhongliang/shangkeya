@@ -29,6 +29,7 @@ import type { ICourse, IScheduleItem, ISummary, IStudent } from '@/data/types';
 import { api } from '@/api/client';
 import { loadCloudState, syncCloudState, markLastSyncedSnap, snapOfBusiness, setCourseDone, updateCourse } from '@/api/desktop';
 import { addDays, pad2, startOfWeek, toISO, WEEKDAYS_CN } from '@/lib/dates';
+import { studentHoursStats } from '@/lib/stats';
 import { openClassroomWindow } from '@/lib/classroom-window';
 import { cn } from '@/lib/utils';
 import { WEEKDAY_LABELS } from './constants';
@@ -758,7 +759,9 @@ export default function SchedulePage() {
         course={summaryCourse}
         studentName={summaryCourse ? (studentsById[summaryCourse.studentId]?.name ?? '') : ''}
         remainingHours={
-          summaryCourse ? (studentsById[summaryCourse.studentId]?.remainingHours ?? 0) : 0
+          summaryCourse
+            ? studentHoursStats(studentsById[summaryCourse.studentId] ?? null, data).remaining
+            : 0
         }
         onSave={saveSummary}
       />

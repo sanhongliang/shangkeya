@@ -24,7 +24,7 @@ import { useAppData } from '@/data/app-store';
 import { courseFilesLabel } from '@/data/course-label';
 import type { ICourse, IStudent } from '@/data/types';
 import { startOfMonth, endOfMonth, toISO } from '@/lib/dates';
-import { computeRangeStats, formatDuration, formatMoney } from '@/lib/stats';
+import { computeRangeStats, formatDuration, formatMoney, studentHoursStats } from '@/lib/stats';
 import { openClassroomWindow } from '@/lib/classroom-window';
 import { cn } from '@/lib/utils';
 
@@ -409,7 +409,9 @@ export default function HomePage() {
         course={summaryCourse}
         studentName={summaryCourse ? (studentsById[summaryCourse.studentId]?.name ?? '') : ''}
         remainingHours={
-          summaryCourse ? (studentsById[summaryCourse.studentId]?.remainingHours ?? 0) : 0
+          summaryCourse
+            ? studentHoursStats(studentsById[summaryCourse.studentId] ?? null, data).remaining
+            : 0
         }
         onSave={(summary) => {
           if (!summaryCourse) return;

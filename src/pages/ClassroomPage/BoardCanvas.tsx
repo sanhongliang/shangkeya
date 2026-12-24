@@ -3144,10 +3144,12 @@ export default forwardRef<BoardCanvasHandle, BoardCanvasProps>(function BoardCan
                   setTimeout(updateCaret, 30);
                 }}
                 onKeyDown={(e) => {
-                  // Enter 提交、Shift+Enter 换行
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  // Enter = 换行（多行文字直接敲回车就往下写，不再当成确认）；
+                  // 确认输入：Ctrl/⌘+Enter，或点画布空白处（onBlur 提交）
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     commitText();
+                    return;
                   }
                   if (e.key === 'Escape') {
                     setTextBox(null);

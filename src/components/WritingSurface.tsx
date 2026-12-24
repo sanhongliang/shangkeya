@@ -67,6 +67,30 @@ export default function WritingSurface({
   const strokeRef = useRef<{ x: number; y: number }[]>([]);
   const curTool = normalizeTool(tool);
   const [textAt, setTextAt] = useState<{ x: number; y: number } | null>(null);
+  // 文字提交锁：Ctrl+回车与失焦可能前后脚触发，避免同一条批注提交两次
+  const textCommitLockRef = useRef(false);
+
+  /** 提交文字批注：回车只换行，Ctrl/⌘+回车或点到别处才提交（空内容丢弃） */
+  const commitTextAt = (val: string) => {
+    if (textCommitLockRef.current) return;
+    textCommitLockRef.current = true;
+    const at = textAt;
+    const p = pen ?? { color: '#000', size: 3, lineStyle: 'solid' as const };
+    const fontPx = Math.max(14, Math.round(p.size * 8));
+    if (at && val.trim()) {
+      opsRef.current.push({ kind: 'text', x: at.x, y: at.y, text: val, color: p.color, size: p.size, fontPx });
+      const ctx = inkRef.current?.getContext('2d');
+      if (ctx) {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = p.color;
+        ctx.font = `${fontPx}px "Microsoft YaHei", sans-serif`;
+        ctx.textBaseline = 'top';
+        val.split('\n').forEach((ln, i) => ctx.fillText(ln, at.x, at.y + i * (fontPx + 4)));
+      }
+    }
+    setTextAt(null);
+    textCommitLockRef.current = false;
+  };
 
   useEffect(() => {
     if (!active) return;
@@ -301,32 +325,20 @@ export default function WritingSurface({
       {textAt && (
         <textarea
           autoFocus
-          placeholder="输入文字，回车确认"
+          placeholder="输入文字，回车换行，Ctrl+回车确认"
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            // 回车 = 换行（多行文字直接敲回车往下写）；Ctrl/⌘+回车 确认输入；Esc 放弃
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
-              const val = e.currentTarget.value;
-              const p = pen ?? { color: '#000', size: 3 };
-              const fontPx = Math.max(14, Math.round(p.size * 8));
-              if (val.trim()) {
-                opsRef.current.push({ kind: 'text', x: textAt.x, y: textAt.y, text: val, color: p.color, size: p.size, fontPx });
-                // 强制重绘：直接操作 canvas
-                const ink = inkRef.current;
-                if (ink) {
-                  const ctx = ink.getContext('2d');
-                  if (ctx) {
-                    ctx.globalCompositeOperation = 'source-over';
-                    ctx.fillStyle = p.color;
-                    ctx.font = `${fontPx}px "Microsoft YaHei", sans-serif`;
-                    ctx.textBaseline = 'top';
-                    val.split('\n').forEach((ln, i) => ctx.fillText(ln, textAt.x, textAt.y + i * (fontPx + 4)));
-                  }
-                }
-              }
+              commitTextAt(e.currentTarget.value);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
               setTextAt(null);
             }
           }}
-          onBlur={() => setTextAt(null)}
+          onBlur={(e) => commitTextAt(e.currentTarget.value)}
           style={{
             position: 'absolute',
             left: textAt.x,

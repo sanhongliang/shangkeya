@@ -4,6 +4,7 @@ import { useAppData } from '@/data/app-store';
 import type { IAppData, IStudent } from '@/data/types';
 import { saveStudent, archiveStudent, deleteStudent } from '@/api/desktop';
 import { STUDENT_BOARD_COLORS } from '@/lib/studentColor';
+import { studentHoursStats } from '@/lib/stats';
 import RecordsSection from './RecordsSection';
 import StudentInfoSection from './StudentInfoSection';
 import StudentListSection from './StudentListSection';
@@ -62,24 +63,8 @@ function removeTombstone(id: string): void {
   saveTombstones(loadTombstones().filter((x) => x !== id));
 }
 
-/** 由充值记录 / 开课记录动态计算学员课时统计 */
-function calcStudentStats(s: IStudent | null, data: IAppData) {
-  if (!s) return { recharge: 0, used: 0, remaining: 0 };
-  const recharge = data.recharges
-    .filter((r) => r.studentId === s.id)
-    .reduce((sum, r) => sum + r.amount, 0);
-  const used =
-    Math.round(
-      (data.courses
-        .filter((c) => c.studentId === s.id && c.done)
-        .reduce((sum, c) => sum + c.durationMin, 0) /
-        60) *
-        10,
-    ) / 10;
-  const bought = s.price > 0 ? Math.floor(recharge / s.price) : 0;
-  const remaining = Math.max(0, bought - used);
-  return { recharge, used, remaining };
-}
+/** 由充值记录 / 开课记录动态计算学员课时统计（剩余课时允许为负 = 欠课时，统一在 lib/stats 里算） */
+const calcStudentStats = (s: IStudent | null, data: IAppData) => studentHoursStats(s, data);
 
 export default function StudentsPage() {
   const { data, setData } = useAppData();
